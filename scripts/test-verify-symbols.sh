@@ -124,13 +124,45 @@ sed '/^binary aicc-bridge /d' "$ARCHIVE/manifest.txt" > "$NO_BRIDGE/manifest.txt
 expect_fail "manifest 缺少桥接记录：拒绝" "缺少 aicc-bridge" \
   bash "$VERIFY" --app "$APP" --symbols "$NO_BRIDGE"
 
-# Resolve the Rust entry point to a real line using the packaged dSYM.
-BRIDGE_ADDRESS="$(nm -n "$ARCHIVE/aicc-bridge.unstripped" | awk '/aicc_bridge4main17/ && !found++ { print $1 }')"
-BRIDGE_DWARF="$(find "$ARCHIVE/aicc-bridge.dSYM/Contents/Resources/DWARF" -type f)"
-if [[ -n "$BRIDGE_ADDRESS" ]] && atos -o "$BRIDGE_DWARF" -arch arm64 -l 0x100000000 "0x$BRIDGE_ADDRESS" | grep -E '\.rs:[0-9]+'; then
+# LTO may inline the entry point. Prefer bridge text symbols that survived.
+resolve_bridge() {
+  local dw addr resolved
+  dw="$(find "$ARCHIVE/aicc-bridge.dSYM/Contents/Resources/DWARF" -type f)" || return 1
+  [[ -f "$dw" ]] || { echo "Expected one bridge DWARF file: $dw"; return 1; }
+  nm -n "$ARCHIVE/aicc-bridge.unstripped" > "$WORK/bridge-nm.log" 2>&1 || return 1
+  awk '
+    $1 ~ /^[[:xdigit:]]+$/ && $2 ~ /^[tT]$/ {
+      if ($3 ~ /aicc_bridge/) {
+        if (bridge_count < 20) bridge[++bridge_count] = $1
+      } else {
+        if (other_count < 20) other[++other_count] = $1
+      }
+    }
+    END {
+      for (i = 1; i <= bridge_count; i++) print bridge[i]
+      for (i = 1; i <= other_count && bridge_count + i <= 20; i++) print other[i]
+    }' "$WORK/bridge-nm.log" > "$WORK/bridge-addresses"
+  while IFS= read -r addr; do
+    resolved="$(atos -o "$dw" -arch arm64 -l 0x100000000 "0x$addr" 2>&1)" || true
+    printf '0x%s %s\n' "$addr" "$resolved" >> "$WORK/bridge-atos.log"
+    if [[ "$resolved" =~ \.rs:[0-9]+ ]]; then
+      printf '     %s\n' "$resolved"
+      return 0
+    fi
+  done < "$WORK/bridge-addresses"
+  return 1
+}
+
+if resolve_bridge; then
   ok "atos 能把桥接地址解析到 Rust 源码行"
 else
   bad "atos 无法把桥接地址解析到 Rust 源码行"
+  for log in "$WORK/bridge-nm.log" "$WORK/bridge-atos.log"; do
+    if [[ -f "$log" ]]; then
+      printf '%s\n' "--- $(basename "$log") ---" >&2
+      sed -n '1,8p' "$log" >&2
+    fi
+  done
 fi
 
 # --- 7. DMG hash mismatch ---------------------------------------------------

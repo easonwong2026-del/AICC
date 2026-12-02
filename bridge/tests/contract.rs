@@ -579,7 +579,10 @@ impl Mock {
                     thread::sleep(Duration::from_millis(5));
                     continue;
                 };
+                // BSD accept may inherit the listener's nonblocking mode.
+                client.set_nonblocking(false).unwrap();
                 client.set_read_timeout(Some(TIMEOUT)).unwrap();
+                client.set_write_timeout(Some(TIMEOUT)).unwrap();
                 let mut header = Vec::new();
                 let mut read = [0; 256];
                 while !header.ends_with(b"\r\n\r\n") {
@@ -612,7 +615,12 @@ impl Mock {
 impl Drop for Mock {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.task.take().unwrap().join().unwrap();
+        if let Some(task) = self.task.take() {
+            let result = task.join();
+            if !thread::panicking() {
+                result.expect("mock Magpie server thread panicked");
+            }
+        }
     }
 }
 
