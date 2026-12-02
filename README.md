@@ -135,32 +135,33 @@ APK 显示同样的通用额度，目前已发布 **1.2.8**（`versionCode 14`�
 
 桥接是独立的只读权限：网络设备只能读匿名额度快照，不能刷新上游、管理账号、改路由或关闭服务。
 客户端用 `X-AICC-Schema: 3` 显式协商版本；旧 `codex` 结构由同一份快照派生（`?format=2`），不做字段级猜测。
-配对凭据在 Mac 上以 `0600` 文件保存在 `~/Library/Application Support/AICC-Dashboard/bridge-token`（旧版本的钥匙串条目只在首次启动时尝试读取一次，之后不再访问），通过标准输入交给 Python；Android 用 Keystore 加密，关闭备份与明文 HTTP（`usesCleartextTraffic=false`）。
+配对凭据在 Mac 上以 `0600` 文件保存在 `~/Library/Application Support/AICC-Dashboard/bridge-token`（旧版本的钥匙串条目只在首次启动时尝试读取一次，之后不再访问），通过标准输入交给 `aicc-bridge`；Android 用 Keystore 加密，关闭备份与明文 HTTP（`usesCleartextTraffic=false`）。
 正式版 `AICC-Poke4S-1.2.8.apk` 已附带在 [v2.14.1 Release](https://github.com/easonwong2026-del/AICC/releases/tag/v2.14.1) 中（由 `CN=AICC Release` 签名，可从官方 `1.2.7` 直接覆盖升级）。
 
 ## 开发与验收
 
 接口证据、数据契约、刷新与安全边界见 [迁移说明](docs/MAGPIE-MIGRATION.md)；
 本轮实际执行过的测试与未完成项见 [验收记录](docs/ACCEPTANCE.md)。
-Python 桥接只依赖标准库；Swift 使用原生 WidgetKit；Android 不增加运行依赖。
+`Contents/Helpers/aicc-bridge` 提供本机 HTTP、局域网 rustls HTTPS 和只读额度缓存。账号、SQLite 与 CA 签发由独立的 `aicc-account-worker` 管理。Python 只用于构建与 CI 工具。
 
 ```bash
 python3 -m unittest discover -s tests -v
+cargo test --manifest-path bridge/Cargo.toml --locked
 bash scripts/smoke-test-widget.sh
 bash scripts/smoke-test-display-snapshot.sh
 bash scripts/smoke-test-widget-visual.sh
 bash scripts/smoke-test-dashboard-visual.sh
 swift test --package-path macos/MenuBarApp
-BUNDLE_SERVER=1 bash macos/build-aicc-swiftui.sh
-bash scripts/smoke-test-bundled-server.sh dist/mac/AICC.app/Contents/Resources/Server
+bash macos/build-aicc-swiftui.sh
+bash scripts/smoke-test-bundled-server.sh dist/mac/AICC.app
 bash macos/build-dmg.sh
 ./android/poke-dashboard/gradlew -p android/poke-dashboard test assembleRelease
 ```
 
-开发桥接：`bash macos/start-dashboard.sh`；默认产生进程内临时只读凭据，重启后需要重新配对。
+源码开发可先运行 `cargo build --manifest-path bridge/Cargo.toml --locked`，再用 `AICC_DEV=1 bash macos/start-dashboard.sh`。直接启动时默认生成进程内临时凭据，重启后需重新配对。
 `AICC_MAGPIE_URL` 只接受带端口的 loopback HTTP 地址，禁止代理、重定向、远程地址和 URL 凭据。
 没有 `AICC_CODEX_SOURCE` 之类的来源切换开关，AICC 永远只读 Magpie。
 
-PR CI 按改动范围验证 Python、桥接安全边界、Swift 数据与配置、macOS App 与 Widget 沙箱、Android 单元测试与模拟器截图。
+PR CI 按改动范围验证 Python 工具、Rust 桥接安全边界、Swift 数据与配置、macOS App 与 Widget 沙箱、Android 单元测试与模拟器截图。
 完整 DMG 验收通过 Actions 手动触发，见 [CI 流水线](docs/CI.md)。CI 候选包不代表已安装或正式发布。
 保留原有用户数据目录及旧偏好，升级时只清理历史 AICC 安装器拥有的精确 LaunchAgent 身份。

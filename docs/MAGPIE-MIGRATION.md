@@ -10,7 +10,7 @@
 1. Magpie 是唯一的服务商认证、账号管理与额度采集来源。AICC 只读它的本机额度接口。
 2. AICC 不再有 Codex / WorkBuddy / DeepSeek 独立采集器，也不读任何供应商凭据文件。
 3. 新增服务商只要 Magpie 能返回额度行，Widget 与墨水屏就能显示，不需要改 AICC 采集器。
-4. 三端（Python 桥接、Swift Widget、Android APK）共用一套 `schema_version: 3` 契约与同一套解释规则。
+4. 三端（Rust 桥接、Swift Widget、Android APK）共用一套 `schema_version: 3` 契约与同一套解释规则。
 
 ## 二、已核实的接口（Magpie 0.1.1296）
 
@@ -44,20 +44,20 @@
 flowchart LR
   P[Magpie 内置 Provider / 社区插件] -->|统一额度接口| M[Magpie 本地网关]
   M -->|GET kept=1 / POST refresh| W[macOS Widget]
-  M -->|GET kept=1 / POST refresh| C[Python 采集器]
+  M -->|GET kept=1 / POST refresh| C[Rust 采集器]
   C -->|只读快照 schema 3| B[局域网桥接]
   B -->|配对凭据| A[Poke4S 墨水屏 APK]
   S[AICC 设置 App] -->|端口 / 卡片数量 / 服务商筛选| W
   S -->|启停桥接 / 一次性配对码| B
 ```
 
-- Widget 直接读 Magpie，不依赖 AICC 常驻，也不依赖 Python 服务。
+- Widget 直接读 Magpie，不依赖 AICC 常驻，也不依赖桥接程序。
 - 桥接只做「同一份快照的只读转发」，不做第二套采集。
 - APK 只认桥接凭据，不持有 Magpie 网关 Key。
 
 ## 四、通用数据模型（`schema_version: 3`）
 
-字段级契约见 `collectors/magpie.py`、`macos/MenuBarApp/Sources/Models/QuotaModel.swift`、
+字段级契约见 `bridge/src/magpie.rs`、`macos/MenuBarApp/Sources/Models/QuotaModel.swift`、
 `android/.../DashboardData.java`，三者规则必须一致：
 
 | 规则 | 说明 |
@@ -79,35 +79,35 @@ flowchart LR
 
 ## 五、刷新与缓存策略
 
-- 刷新周期只有一处：`collectors/magpie.py` 的 `REFRESH_SECONDS = 300`；Swift 侧 `QuotaPolicy.refreshSeconds` 与其对齐，
+- 刷新周期只有一处：`bridge/src/magpie.rs` 的 `REFRESH_SECONDS = 300`；Swift 侧 `QuotaPolicy.refreshSeconds` 与其对齐，
   桥接把同一数值下发给 APK（`refresh_seconds`）。
 - 普通读取一律用 `?kept=1`，不让每次 Widget 时间线刷新或 APK 轮询都去打上游。
 - 手动刷新（Widget 点击 / App 内刷新链接）走 `POST /v1/magpie/quotas/refresh`，即刷新**所有** provider，不再写死 Codex。
 - 强制刷新直接用 refresh 的响应作为本次快照，一次请求完成「刷新 + 读取」；失败则退回 `kept=1`。
 - Magpie 自己的 30 秒/卡限制不被绕过；Widget 端另有 300 秒的最小间隔、60 秒兜底，避免时间线抖动造成连续刷新。
-- 缓存写入：同目录临时文件 → `fsync` → `os.replace`，权限 0600，断电不会留下半份 JSON。
+- 缓存写入：同目录临时文件 → `fsync` → 原子重命名，权限 0600，断电不会留下半份 JSON。
 - 旧 `schema_version: 2` 缓存不再解释（不猜字段），直接视为无缓存。
 
 ## 六、桥接与安全边界
 
 - `/api/status` 默认返回 `schema_version: 3`；`?format=2` 或 `X-AICC-Schema: 2` 返回旧 `codex` 结构，
   由同一份通用快照派生（明确的版本分支，不是字段级猜测）。
-- 网络设备只能 `GET /api/status`；`POST /api/refresh`、`/api/pairing`、`/api/shutdown`、任何 Magpie 刷新/账号接口一律 403。
+- 网络设备可调用 `GET /api/health/live`、`GET /api/status` 和 `POST /api/pair`；`POST /api/refresh`、`/api/pairing`、`/api/shutdown`、任何 Magpie 刷新/账号接口一律 403。
 - 配对码一次性、120 秒有效、最多 5 次尝试；读取限速 60 次/分钟；响应 `no-store` + `nosniff`；1 MiB 上限。
-- 凭据：Mac Keychain → stdin → Python 内存；Android Keystore 加密并绑定 `host_id`；撤销全部设备即换凭据。
-- 桥接仍是**明文 HTTP 局域网**：只适合可信网络，不适合公网。凭据只授权匿名额度读取，不能调用模型。
+- 凭据：Mac 上的 0600 桥接凭据文件 → stdin → 桥接内存；Android Keystore 加密并绑定 `host_id`；撤销全部设备即换凭据。
+- 本机管理走回环 HTTP，局域网设备走 TLS 1.3/1.2。凭据仅授权匿名额度读取。
 - Widget 侧：仅 loopback、禁用代理、禁止重定向、端口隔离缓存、1 MiB 上限。
 
 ## 七、三端落地
 
-### Python（`collectors/magpie.py`、`server.py`）
+### Rust 桥接（`bridge/`）
 
 通用采集 + 规范化 + 原子缓存 + 统一刷新；桥接输出通用列表与 `format=2` 兼容层。
-测试：`tests/test_magpie.py`、`tests/test_bridge.py`。
+测试见 `bridge/src/magpie/tests.rs` 和 `bridge/tests/contract.rs`。
 
 ### macOS Widget（`macos/Widget/`、`macos/MenuBarApp/Sources/Models/QuotaModel.swift`）
 
-- 模型：`QuotaSnapshot`/`QuotaCard`/`QuotaItem`，与 Python 同规则。
+- 模型：`QuotaSnapshot`/`QuotaCard`/`QuotaItem`，与 Rust 桥接同规则。
 - 视图：Small 最多 2 张卡、Medium 最多 4 张；每张卡一个服务商账号，展示前两个窗口，溢出显示 `+N`；
   无数据/离线/缓存/失败都有明确状态。
 - 配置：端口、显示数量（自动/1/2/4/全部）、服务商筛选，写在 Widget 自己的 display-settings 域；

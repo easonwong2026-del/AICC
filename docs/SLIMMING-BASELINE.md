@@ -1,4 +1,25 @@
-# AICC v2.13.0 瘦身基线（PR-A）
+# AICC 瘦身基线与 Wave 2 复测
+
+## Wave 2 同机复测（2.15.1 / Build 30）
+
+`aicc-bridge` 在 `Contents/Helpers` 以独立签名二进制随 App 分发。
+下表用同一台 arm64 Mac、同样的 ad-hoc 签名与 UDBZ 打包，比较合并 Wave 1 后的
+`8b2afe2` 与 Wave 2。App 体积取 `du -sk`，DMG 取文件字节数。
+
+| 指标 | Wave 1 复建 | Wave 2 |
+| --- | ---: | ---: |
+| App 磁盘体积 | 40.72 MiB | 9.25 MiB |
+| UDBZ DMG | 约 17.64 MB | 约 4.93 MB |
+| 桥接回环空闲 RSS / footprint | 约 34.63 / 21.5 MiB | 约 6.52 / 1.89 MiB |
+| 加载 Magpie 样本并处理 HTTPS 后 RSS / footprint | 约 35.38 / 21.7 MiB | 约 7.39 / 2.67 MiB |
+
+服务测试用真实账号助手签发的证书、同一份 Magpie 样本和 32 个 HTTPS 状态请求，
+在请求完成后取三次 `ps -o rss=` 与 `vmmap -summary` 样本中位数。
+保留的 Wave 1 分发 DMG 为 21,063,925 字节，旧桥接 29.4 MB 是下文生产采样的峰值。
+本节数据与旧记录的测试流量有所不同，体积降幅以同机复建作对照。
+下文保留 PR-A 和 PR-B 当时的测量，其中涉及内置 Python 的历史复现命令应在旧提交运行。
+
+## v2.13.0 历史基线（PR-A）
 
 本文是 PR-A 的交付物：**只做测量与判断，不改任何业务行为**。
 所有数字都能用仓库里的脚本复现，命令写在每一节标题下面。

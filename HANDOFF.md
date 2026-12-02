@@ -2,8 +2,8 @@
 
 给在另一台机器（或新会话）接着做的人看的：仓库当前状态、构建发版方式、关键约束与后续 Backlog。
 
-- **当前分支与版本**：`main` — **v2.15.1 / macOS Build 30**（PR #132 修复账号详情页交互，并改进 Magpie 借用授权遇到 401 时的回退）
-- **运行环境**：macOS 14+ / Apple Silicon + Command Line Tools（Swift 6.3.3），**不需要 Xcode**；Rust `1.89+`（`account-worker`）；内置 Python 3.14 运行时。
+- **基线分支与版本**：`main` — **v2.15.1 / macOS Build 30**（PR #132 修复账号详情页交互，并改进 Magpie 借用授权遇到 401 时的回退）
+- **运行环境**：macOS 14+ / Apple Silicon + Command Line Tools（Swift 6.3.3），**不需要 Xcode**；Rust `1.89+`（`account-worker` 与 `bridge`）；Python 用于构建与 CI 工具。
 
 ---
 
@@ -14,7 +14,7 @@
 | macOS 主控制台（UI V5） | 已上线（2.15.1） | 总览 / AI 账号 / 额度看板 / 任务中心 / 设置中心 / 自动计划中心 + 菜单栏退出 |
 | macOS 桌面小组件 | 稳定 | Small / Medium 通用额度卡片 + Large 四页看板（深链翻页） |
 | Rust `account-worker` | 稳定 | 账号、签到、成长、旅行、Credits、夜间轮换、凭据存储、TLS 证书管理 |
-| 内置 Python 桥接 | 稳定 | 本机 `127.0.0.1:8765` HTTP；局域网 `0.0.0.0:8767` HTTPS（TLS 1.3 + SPKI Pinning） |
+| Rust `aicc-bridge` | Wave 2 | 本机 `127.0.0.1:8765` HTTP；局域网 `0.0.0.0:8767` HTTPS（TLS 1.3 + SPKI Pinning） |
 | Android 墨水屏（POKE4S） | 已发布（1.2.8 / Build 14） | 双模式 UI（瑞士网格 + 桌搭时钟）、HTTPS 8767 + SPKI Pinning，已由 `CN=AICC Release` 签名并挂入 `v2.14.1` Release |
 
 ---
@@ -29,8 +29,7 @@ macos/
   build-aicc-swiftui.sh   唯一 App + Widget 构建脚本（swiftc 直编 + strip + codesign）
   build-dmg.sh            UDBZ DMG 打包 + 卷内 dSYM/UUID/SHA-256 强制校验
 account-worker/           Rust JSON-RPC 辅助进程（stdin/stdout，SQLite v29）
-server.py & bridge_tls.py 本机 HTTP + 局域网 HTTPS 桥接（仅标准库）
-collectors/magpie.py      Magpie 额度采集（schema_version: 3）
+bridge/                  Rust 桥接（回环 HTTP、局域网 TLS、UDP 发现、Magpie schema 3）
 android/poke-dashboard/   墨水屏 Android 客户端（Gradle）
 scripts/                  校验、离屏视觉回归（console/widget/board/settings）、release-publish.sh
 docs/                     UI_V5、BRIDGE_TLS、RELEASING、SLIMMING-BASELINE 等文档
@@ -47,10 +46,13 @@ bash macos/build-dmg.sh
 # 校验与单测
 bash scripts/validate-version.sh --dmg
 bash scripts/validate-widget-bundle.sh
-bash scripts/smoke-test-bundled-server.sh dist/mac/AICC.app/Contents/Resources/Server
+bash scripts/smoke-test-bundled-server.sh dist/mac/AICC.app
 bash scripts/verify-symbols.sh --app dist/mac/AICC.app --symbols dist/symbols/<ver>-<build> --dmg dist/AICC-<ver>.dmg
 python3 -m unittest discover -s tests -v
-cargo test --manifest-path account-worker/Cargo.toml
+cargo test --manifest-path account-worker/Cargo.toml --locked
+cargo build --manifest-path account-worker/Cargo.toml --locked
+cargo test --manifest-path bridge/Cargo.toml --locked
+cargo test --manifest-path bridge/Cargo.toml --locked --test contract -- --ignored --nocapture
 cd macos/MenuBarApp && swift test   # 需完整 Xcode；无 Xcode 时由 CI swift-test 执行
 
 # 离屏视觉回归（可选）
@@ -68,7 +70,7 @@ bash scripts/smoke-test-board-visual.sh
 
 1. **签名与小组件扩展**：
    - 本地安装构建必须使用固定证书 `AICC Local Code Signing`（`ad-hoc` 会让钥匙串与授权每次重建失效）。
-   - App 包内严禁写入运行时数据（`Contents/Resources/Server/data` 会破坏封包导致 Widget 全黑）；数据一律落在 `~/Library/Application Support/AICC-Dashboard/`。
+   - App 包内严禁写入运行时数据（写入会破坏签名封包和 Widget 加载）；数据一律落在 `~/Library/Application Support/AICC-Dashboard/`。
 2. **看板小组件（Large）翻页机制**：
    - 无 Xcode 环境下 `Button(intent:)` 的 App Intents 元数据无法稳定生效，页脚控件采用 `Link` 深链（`aicc-widget://board/next|previous|refresh`），`scripts/validate-widget-bundle.sh` 明确禁止出现 `Metadata.appintents`。
    - `BoardView(interactive: false)` 专供 `ImageRenderer` 离屏 QA 使用。
@@ -82,9 +84,9 @@ bash scripts/smoke-test-board-visual.sh
 ## 5. 下一步 Backlog（P1 / P2）
 
 已合入的 PR #127 完成了 `account-worker/src/handlers.rs` 的按业务域拆分。Wave 1 的 MIT 许可、
-更新清单校验、Rust release 瘦身和 CI 缓存及 DMG 门控改动已提交到独立分支，等待审核。
+更新清单校验、Rust release 瘦身和 CI 缓存及 DMG 门控已通过 PR #133 合入 `main`。Wave 2 迁移至独立 Rust 桥接。
 GitHub 已开启合并后自动删除分支，`main` 禁止删除与强推。
 
 1. **结构拆分（PR-D）**：评估 Swift 大文件的按业务域拆分，降低后续变更回归成本。
-2. **瘦身与内存收尾（PR-B3 / PR-C）**：用发布构建继续验收 worker 故障恢复，并评估关闭桥接时不常驻 Python 进程（预计可省 24–29 MB 内存）。
+2. **发布验收**：用发行签名构建复验 worker 故障恢复与 Poke4S 真机 Wi-Fi 配对、重启和刷新。
 3. **长期路线择一推进**：Developer ID 公证分发 / Android 通用客户端与手机小组件（#13）/ 新平台额度与账号接入（#14）。

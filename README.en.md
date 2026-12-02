@@ -94,10 +94,20 @@ Devices declare `X-AICC-Schema: 3`; the bridge serves the old `codex` shape only
 Local control stays on loopback HTTP (`127.0.0.1:8765`), while LAN access listens on **HTTPS (`0.0.0.0:8767`, TLS 1.3 preferred)**
 with **root certificate SPKI pinning** confirmed during pairing (see [BRIDGE_TLS](docs/BRIDGE_TLS.md)).
 Bridge credentials are separate from Magpie's gateway key, stored in a `0600` file at
-`~/Library/Application Support/AICC-Dashboard/bridge-token` (passed to Python on stdin), and encrypted on Android with
+`~/Library/Application Support/AICC-Dashboard/bridge-token` (passed to `aicc-bridge` on stdin), and encrypted on Android with
 Android Keystore (`usesCleartextTraffic="false"`, backup disabled). `AICC-Poke4S-1.2.8.apk` is published with [v2.14.1](https://github.com/easonwong2026-del/AICC/releases/tag/v2.14.1).
 
 ## Build and acceptance
+
+The macOS bundle ships `aicc-bridge` and `aicc-account-worker` as separate executables in `Contents/Helpers`.
+The bridge provides loopback HTTP, LAN HTTPS via rustls, and an anonymized Magpie cache. The account worker
+owns SQLite, account credentials, and CA issuance. Python is used by build and CI tools.
+
+```bash
+cargo test --manifest-path bridge/Cargo.toml --locked
+bash macos/build-aicc-swiftui.sh
+bash scripts/smoke-test-bundled-server.sh dist/mac/AICC.app
+```
 
 See the [Chinese README](README.md) for the full command list, [migration notes](docs/MAGPIE-MIGRATION.md) for the API
 contract, refresh policy and security boundary, and the [acceptance record](docs/ACCEPTANCE.md) for what was actually

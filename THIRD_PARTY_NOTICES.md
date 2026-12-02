@@ -1,11 +1,11 @@
 # Third-party notices / 第三方声明
 
-AICC's macOS app and Python bridge contain no third-party source code. The
+AICC's Rust bridge links crates listed in `bridge/Cargo.lock`, including rustls and ring for TLS. The
 account worker (`account-worker/`) **does** vendor one MIT-licensed crate —
 `wb-switch-core` — which is reproduced below with its license. Two further
 projects shaped the implementation and are credited here.
 
-AICC 的 macOS 主程序与 Python 桥接不包含第三方源码。账号助手
+AICC 的 Rust 桥接链接 `bridge/Cargo.lock` 中列出的 crate，包括实现 TLS 的 rustls 和 ring。账号助手
 （`account-worker/`）**确实内联**了一份 MIT 许可的 crate —— `wb-switch-core`，
 其来源、改动与许可证见下。另有三个项目影响了实现，在此署名。
 

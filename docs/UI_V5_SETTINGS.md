@@ -52,7 +52,7 @@
 | 5 | 显示额度 | `AppSettings.widgetSelection`（`[String]`，空 = 自动） | 按钮 → `QuotaSelectionView` sheet，应用时写回 | 同上 + 顺序即显示顺序 | 低 | 常规 · 桌面小组件 |
 | 6 | 启用墨水屏桥接 | `AppSettings.bridgeEnabled`（`bridgeEnabled`） | `Toggle` 绑定 | 开：`startMonitoring()`；关：`stopMonitoring()` + `stopServer(.user)` + `loginAtLaunch.setEnabled(false)`；清空配对码 | 高 | 连接与设备 · 墨水屏 |
 | 7 | 桥接状态 | `ServerManager.isServerRunning` | 只读 | — | — | 连接与设备 · 墨水屏 |
-| 8 | 运行时错误 | `ServerManager.runtimeError`（内置 Python 运行时缺失等） | 只读 | — | — | 连接与设备 · 墨水屏（异常行） |
+| 8 | 运行时错误 | `ServerManager.runtimeError`（内置桥接程序缺失等） | 只读 | — | — | 连接与设备 · 墨水屏（异常行） |
 | 9 | 允许局域网设备连接 | `AppSettings.bridgeLANEnabled`（默认关，老版本升级后也为关） | `Toggle` 绑定 | 清空配对码；桥接开启时先 `ensureBridgeTls()` 再 `restartServer()`（真实重启进程，改监听范围） | 高 | 连接与设备 · 墨水屏 |
 | 10 | HTTPS 服务 | `ServerManager.lanServing`（`health.live.lan_serving`） | 只读 | — | — | 连接与设备 · 墨水屏 |
 | 11 | 证书有效期 | `AccountWorkerManager.bridgeTls.notAfter` | 只读 | — | — | 连接与设备 · 设备安全 |
