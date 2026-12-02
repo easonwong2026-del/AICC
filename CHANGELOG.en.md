@@ -4,6 +4,23 @@
 
 This file summarizes the current and recent public releases. The Chinese changelog contains the older detailed history.
 
+## 2.16.0 - 2026-12-02
+
+### New "Prism" app icon (#136, closes #135)
+
+- Replaced the placeholder icon with the blue Prism artwork kept at `macos/branding/AICC-Prism.png`; the build now derives all 10 `AppIcon.icns` slots (16–1024, Retina included) from that PNG, byte-identical across repeated builds, and fails loudly when `sips`/`iconutil` is missing instead of falling back to the old monochrome placeholder.
+- 16/32 px and light/dark backgrounds were checked offscreen; Finder and Dock appearance is left for the install check.
+
+### In-app DMG download with SHA-256 verification (#137)
+
+- Settings → General → About & Updates: when the manifest carries `sha256`, "Download" now runs in-app with progress and cancellation, then streams a CryptoKit SHA-256 check; a mismatch deletes the file and points to the Release page, and only a verified DMG is revealed in Finder.
+- HTTPS-only, trusted hosts (including GitHub CDN redirects), a 200 MB cap counted against received bytes, and decode-time validation of `sha256` as 64 hex digits.
+- Quitting or cancelling cleans temporary files; duplicate clicks cannot start concurrent downloads.
+
+### Release note
+
+- Starting with this version the bundle no longer embeds a Python runtime; bridging runs entirely on the Rust `aicc-bridge`. The "bundled Python 3.14" line in the v2.15.1 notes describes the previous artifact only.
+
 ## 2.15.1 - 2026-11-27
 
 ### Console Disclosure Fix & Magpie 401 Fallback Clarity (#132)

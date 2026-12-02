@@ -6,7 +6,7 @@ AICC provides a macOS main console (UI V5), desktop widgets, and an Android e-in
 and account in [Magpie](https://github.com/yetone/magpie), alongside WorkBuddy / Qoder account management, daily
 check-ins, growth rewards, and scheduled WorkBuddy account rotation. AICC exposes a lightweight menu-bar status item
 (Open Console / Settings / Quit), never launches a model proxy, and drops legacy standalone Codex / DeepSeek collectors.
-Current release: **2.15.1 / macOS Build 30** ([Releases](https://github.com/easonwong2026-del/AICC/releases)).
+Current release: **2.16.0 / macOS Build 31** ([Releases](https://github.com/easonwong2026-del/AICC/releases)).
 The widget kind, its shared settings domain and existing instances are unchanged, so upgrading needs no re-adding.
 
 ## What it shows

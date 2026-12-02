@@ -2,7 +2,7 @@
 
 给在另一台机器（或新会话）接着做的人看的：仓库当前状态、构建发版方式、关键约束与后续 Backlog。
 
-- **基线分支与版本**：`main` — **v2.15.1 / macOS Build 30**（PR #132 修复账号详情页交互，并改进 Magpie 借用授权遇到 401 时的回退）
+- **基线分支与版本**：`main` — **v2.16.0 / macOS Build 31**（PR #136 换用「棱镜」图标，PR #137 应用内下载并校验更新包）
 - **运行环境**：macOS 14+ / Apple Silicon + Command Line Tools（Swift 6.3.3），**不需要 Xcode**；Rust `1.89+`（`account-worker` 与 `bridge`）；Python 用于构建与 CI 工具。
 
 ---
@@ -85,8 +85,10 @@ bash scripts/smoke-test-board-visual.sh
 
 已合入的 PR #127 完成了 `account-worker/src/handlers.rs` 的按业务域拆分。Wave 1 的 MIT 许可、
 更新清单校验、Rust release 瘦身和 CI 缓存及 DMG 门控已通过 PR #133 合入 `main`。Wave 2 迁移至独立 Rust 桥接。
+PR #136 换用「棱镜」图标（关闭 #135），PR #137 让更新包在应用内下载并校验 SHA-256。
 GitHub 已开启合并后自动删除分支，`main` 禁止删除与强推。
 
 1. **结构拆分（PR-D）**：评估 Swift 大文件的按业务域拆分，降低后续变更回归成本。
-2. **发布验收**：用发行签名构建复验 worker 故障恢复与 Poke4S 真机 Wi-Fi 配对、重启和刷新。
+2. **发布验收**：用发行签名构建复验 worker 故障恢复与 Poke4S 真机 Wi-Fi 配对、重启和刷新；确认 Finder / Dock 中新图标的小尺寸观感。
 3. **长期路线择一推进**：Developer ID 公证分发 / Android 通用客户端与手机小组件（#13）/ 新平台额度与账号接入（#14）。
+4. **待评估功能**：额度阈值与异常通知（本地通知 / Webhook）、消耗速率与收益账本、Web/PWA 只读看板。
