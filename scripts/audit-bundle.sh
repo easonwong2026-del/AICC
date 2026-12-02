@@ -177,20 +177,15 @@ echo "==> 1. 顶层构成"
 
 note_for() {
   case "$1" in
-    Contents/Resources)        echo "资源根目录（其中 Python 运行时占绝大部分）" ;;
-    Contents/Resources/Python) echo "内嵌 CPython 3.14.10 + 标准库（桥接运行时）" ;;
-    Contents/Resources/Server) echo "桥接服务端 Python 源码（server.py 等）" ;;
+    Contents/Resources)        echo "本地化与图标资源" ;;
     Contents/MacOS)            echo "Swift 主程序" ;;
-    Contents/Helpers)          echo "Rust account-worker" ;;
+    Contents/Helpers)          echo "独立 Rust 桥接与账号助手" ;;
     Contents/PlugIns)          echo "Widget 扩展" ;;
     Contents/_CodeSignature)   echo "签名数据" ;;
-    Contents/Frameworks)       echo "空目录（仅为满足 bundle 布局）" ;;
     *)                         echo "" ;;
   esac
 }
 
-# Contents/* plus the biggest Resources/* subdirectories, so Python does not
-# swallow the whole report.
 while read -r size path; do
   rel="${path#"$APP"/}"
   pct=$(awk -v a="$size" -v b="$APP_KB" 'BEGIN { if (b > 0) printf "%.1f%%", a * 100 / b; else printf "-" }')
@@ -199,43 +194,6 @@ while read -r size path; do
 done < <(du -sk "$APP/Contents"/* 2>/dev/null | sort -rn)
 
 echo "" >> "$MD"
-echo "Python 内部构成（磁盘体积）：" >> "$MD"
-echo "" >> "$MD"
-echo "| 路径 | MiB |" >> "$MD"
-echo "| --- | ---: |" >> "$MD"
-PY="$APP/Contents/Resources/Python"
-if [[ -d "$PY" ]]; then
-  while read -r size path; do
-    rel="${path#"$PY"/}"
-    printf '| `%s` | %s |\n' "$rel" "$(mib "$size")" >> "$MD"
-    csv_row "python" "$rel" "$size" "-" ""
-  done < <(du -sk "$PY"/* 2>/dev/null | sort -rn)
-  echo "" >> "$MD"
-  PY_PY=$(find "$PY" -name '*.py' 2>/dev/null | wc -l | tr -d ' ')
-  PY_PYC=$(find "$PY" -name '*.pyc' 2>/dev/null | wc -l | tr -d ' ')
-  PY_SO=$(find "$PY" \( -name '*.so' -o -name '*.dylib' \) 2>/dev/null | wc -l | tr -d ' ')
-  PY_LIB_KB="$(kb "$PY/lib")"
-  PY_BIN_KB="$(kb "$PY/bin")"
-  PY_SITE_KB="$(kb "$PY/lib/python3.14/site-packages")"
-  cat >> "$MD" <<EOF
-| 统计 | 值 |
-| --- | ---: |
-| 解释器目录 \`bin/\` | $(mib "$PY_BIN_KB") MiB |
-| 标准库目录 \`lib/\` | $(mib "$PY_LIB_KB") MiB |
-| 其中 \`site-packages/\` | $(mib "$PY_SITE_KB") MiB |
-| \`.py\` 文件数 | $PY_PY |
-| \`.pyc\` 文件数 | $PY_PYC |
-| \`.so\` / \`.dylib\` 数 | $PY_SO |
-
-EOF
-  csv_row "python" "bin" "$PY_BIN_KB" "-" "interpreter"
-  csv_row "python" "lib" "$PY_LIB_KB" "-" "stdlib"
-  csv_row "python" "lib/site-packages" "$PY_SITE_KB" "-" "pip/vendored"
-else
-  echo "_无内嵌 Python 运行时（开发构建）_" >> "$MD"
-  echo "" >> "$MD"
-fi
-
 # ---- 2. Mach-O detail -------------------------------------------------------
 
 echo "==> 2. Mach-O 明细"
@@ -276,7 +234,7 @@ done
   echo "合计可省（strip -x）：**$(mib "$TOTAL_STRIP_SAVING_KB") MiB**（磁盘体积）"
   echo
   echo "\`strip -x\` 只删除本地符号表项，不动动态符号、不动 \`__TEXT\`，"
-  echo "所以对 Swift 反射 / Python 内建模块查找没有影响；Apple 的 release 构建同样会 strip。"
+  echo "所以对 Swift 反射没有影响；Apple 的 release 构建同样会 strip。"
   echo
 } >> "$MD"
 
@@ -287,13 +245,12 @@ RES_KB="$(kb "$APP/Contents/Resources")"
 {
   echo "## 3. 资源构成"
   echo
-  echo "按扩展名统计（整个 bundle，含 Python 标准库）："
+  echo "按扩展名统计（整个 bundle）："
   echo
   echo "| 扩展名 | MiB | 文件数 |"
   echo "| --- | ---: | ---: |"
 } >> "$MD"
-# Extension histogram. The interpreter is a hyphenated name with a dot in it
-# (python3.14), so match it before the generic "last dot wins" rule.
+# Extension histogram.
 while IFS=$'\t' read -r ext mbytes count; do
   [[ -z "$ext" ]] && continue
   printf '| `%s` | %s | %s |\n' "$ext" "$mbytes" "$count" >> "$MD"
@@ -302,8 +259,7 @@ done < <(find "$APP" -type f -exec stat -f "%z %N" {} + 2>/dev/null | awk '
     size = $1
     name = $2
     sub(/.*\//, "", name)
-    if (name ~ /^python[0-9]+\.[0-9]+$/) ext = "(python-interpreter)"
-    else if (name ~ /\./) { ext = name; sub(/^.*\./, "", ext) }
+    if (name ~ /\./) { ext = name; sub(/^.*\./, "", ext) }
     else ext = "(no-ext)"
     s[ext] += size
     c[ext]++
@@ -368,10 +324,8 @@ if [[ -n "$DMG" ]]; then
         echo "| --- | ---: | ---: |"
       } >> "$MD"
       for spec in \
-        "Python|rm -rf \"\$1/AICC.app/Contents/Resources/Python\"" \
-        "Python 解释器|rm -f \"\$1/AICC.app/Contents/Resources/Python/bin/python3.14\"" \
-        "Python 标准库|rm -rf \"\$1/AICC.app/Contents/Resources/Python/lib\"" \
-        "Rust worker|rm -rf \"\$1/AICC.app/Contents/Helpers\"" \
+        "Rust bridge|rm -f \"\$1/AICC.app/Contents/Helpers/aicc-bridge\"" \
+        "Rust worker|rm -f \"\$1/AICC.app/Contents/Helpers/aicc-account-worker\"" \
         "Swift 主程序|rm -rf \"\$1/AICC.app/Contents/MacOS\"" \
         "Widget|rm -rf \"\$1/AICC.app/Contents/PlugIns\""; do
         label="${spec%%|*}"
@@ -424,7 +378,7 @@ json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
     echo '  "dmg": null,'
   fi
   printf '  "strip_projection_total_kb": %d,\n' "$TOTAL_STRIP_SAVING_KB"
-  printf '  "python_present": %s,\n' "$([[ -d "$PY" ]] && echo true || echo false)"
+  printf '  "bridge_present": %s,\n' "$([[ -x "$APP/Contents/Helpers/aicc-bridge" ]] && echo true || echo false)"
   echo '  "rows": ['
   first=1
   for row in "${CSV_ROWS[@]}"; do

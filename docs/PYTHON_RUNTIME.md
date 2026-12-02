@@ -1,5 +1,7 @@
 # 桥接运行时：PR-B0 实测结论
 
+> 历史记录。Wave 2 已用独立 Rust `aicc-bridge` 替代此运行时与下载脚本。当前构建与协议见 [CI](CI.md) 和 [BRIDGE_TLS](BRIDGE_TLS.md)。
+
 决策基线：**CPython 3.14.10 + OpenSSL 3.5 LTS**，TLS 最低 1.2、优先 1.3、LAN 不保留明文 HTTP。
 本文是 PR-B0（可行性阶段）的交付物：**运行时来源、真实体积、可重定位性、TLS 能力，全部实测**。
 

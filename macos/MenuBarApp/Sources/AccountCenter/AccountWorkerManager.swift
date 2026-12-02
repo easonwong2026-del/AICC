@@ -79,8 +79,7 @@ final class AccountWorkerManager: ObservableObject {
     /// Create or reuse the certificate the LAN bridge serves.
     ///
     /// Called before the bridge restarts with LAN access on: without a
-    /// certificate the Python side refuses to open the TLS port (it never falls
-    /// back to plaintext), so "LAN enabled but no listener" would be the result.
+    /// certificate the bridge keeps LAN access disabled.
     @discardableResult
     func ensureBridgeTls(sans: [String] = []) async -> Bool {
         let params: [String: Any] = sans.isEmpty ? [:] : ["sans": sans]

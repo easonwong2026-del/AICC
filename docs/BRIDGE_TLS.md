@@ -1,6 +1,6 @@
 # 局域网 HTTPS 与证书身份（PR-B）
 
-本机管理接口永远是 `127.0.0.1:8765` 明文 HTTP；网络设备只走 HTTPS。两份监听共用同一个进程、
+本机管理接口永远是 `127.0.0.1:8765` 明文 HTTP；网络设备只走 HTTPS。两份监听由独立的 Rust `aicc-bridge` 提供，共用
 同一个只读快照，但**路由表不同**。
 
 | 端口 | 协议 | 范围 | 谁能访问 |
@@ -45,8 +45,14 @@
 
 ## 生成与轮换
 
-Rust worker（`account-worker/src/tls_certs.rs`，`rcgen` + ECDSA P-256）负责生成，Python 只
-`load_cert_chain` 读文件。RPC：`tls.identity` / `tls.ensure` / `tls.reset`，三者都不返回私钥。
+`aicc-account-worker`（`rcgen` + ECDSA P-256）负责签发，使用纯 stdin/stdout JSON-RPC。
+`aicc-bridge` 与它分别打包在 `Contents/Helpers/`。桥接只处理匿名额度、配对 token、公开证书与
+TLS 叶私钥。账号凭据、SQLite 数据库和 CA 签发私钥由账号助手持有，签发 RPC 只返回公开元数据。
+证书或绑定端口不可用时，桥接继续服务回环，局域网 HTTPS 和 UDP 发现均不启动。
+
+桥接在启动时固定 `current` 指向的代际，兼容旧平铺布局。它校验根 SPKI、证书链和叶私钥匹配，
+在读取叶私钥前收紧权限。配对回应和 UDP 发现使用同一份载入的根身份。rustls 仅启用 TLS 1.3
+和 ECDHE+AEAD 的 TLS 1.2，每条连接的握手独立执行，超时 10 秒。
 
 - `ensure` 是幂等的，每次 App 启动都可以调用；并发调用由 `File::try_lock` 串行化 —— 两个 worker
   同时启动不能各自生成一个根，否则界面显示的指纹和端口实际用的身份会不一致。
@@ -55,7 +61,7 @@ Rust worker（`account-worker/src/tls_certs.rs`，`rcgen` + ECDSA P-256）负责
 - `generation` 只在根变化时递增，是设备用来判断「要不要让用户重新确认指纹」的信号。并发 `reset`
   也在锁内读计数器，两个同时重置不会都写出同一个编号（4 个并发 reset 实测得到 +4）。
 - 证书是启动时读入内存的：`tls.reset` 之后**必须重启监听进程**才换上新身份，否则端口上仍是旧证书。
-  Swift 在调用 reset 后要重启桥接，这一步在 PR-B3 里接。
+  Swift 在调用 reset 后重启桥接。
 
 ## 首次信任
 
@@ -67,8 +73,8 @@ UDP 广播没有认证能力，所以它只负责「这里有个服务器」。�
 
 | 项 | 证据 |
 | --- | --- |
-| TLS 1.3 优先、1.2 保留、1.0/1.1 拒绝 | `tests/test_bridge_tls.py`、`tests/runtime/tls_selfcheck.py`、POKE4S probe |
-| 未知 CA / 错 hostname / 明文被拒 | 同上 |
+| TLS 1.3 优先、1.2 保留、1.0/1.1 拒绝 | `bridge/tests/contract.rs`（真实账号助手签发，HTTPS 与 UDP） |
+| 未知 CA / 错 hostname / 明文被拒 | `bridge/tests/contract.rs` |
 | 根 SPKI pin 匹配、错 pin 不匹配 | POKE4S probe `root_pinning_match` / `wrong_pin_rejected` |
 | 叶续期后 pin 不变 | POKE4S probe `renewal_keeps_the_pin`；`twenty_nine_days_before_expiry_*` |
 | 根重置后旧 pin 被拒 | POKE4S probe `reset_root_changes_the_pin` |

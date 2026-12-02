@@ -35,7 +35,7 @@ final class ServerManager: ObservableObject {
 
     @Published var isServerRunning = false
     @Published var healthState: ServerHealthState = .stopped
-    /// Set when the bundled runtime is missing, so the UI can say why the
+    /// Set when the bundled bridge is missing, so the UI can say why the
     /// bridge refuses to start instead of just looking broken.
     @Published var runtimeError: String?
     /// Whether the LAN listener is really up. "LAN enabled" in Settings is only
@@ -50,26 +50,6 @@ final class ServerManager: ObservableObject {
     private var failureWindowStarted = Date.distantPast
     private var nextRetryDelay: UInt64 = 1_000_000_000
 
-    func resolveServerRoot() -> URL? {
-        if let marker = Bundle.main.url(forResource: "ServerRoot", withExtension: "txt") {
-            if let path = try? String(contentsOf: marker, encoding: .utf8)
-                .trimmingCharacters(in: .whitespacesAndNewlines) {
-                if path.hasPrefix("@resources/") {
-                    let relative = String(path.dropFirst("@resources/".count))
-                    return Bundle.main.resourceURL?.appendingPathComponent(relative, isDirectory: true)
-                }
-                if !path.isEmpty {
-                    return URL(fileURLWithPath: path, isDirectory: true)
-                }
-            }
-        }
-        // Fallback: assume running from project root
-        return Bundle.main.bundleURL
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
-
     func startServer() async -> Bool {
         if serverProcess?.isRunning == true {
             let identity = await checkServerIdentity()
@@ -78,18 +58,12 @@ final class ServerManager: ObservableObject {
 
         stopReason = .none
         healthState = .starting
-        // 局域网要开就必须先有证书：Python 侧没有证书时只开回环，不会退回明文。
+        // 局域网要开就必须先有证书：桥接没有证书时只开回环，不会退回明文。
         // 启动顺序因此是"先准备身份，再拉进程"，而不是让用户去猜为什么连不上。
         if AppSettings.shared.bridgeLANEnabled {
             _ = await AccountWorkerManager.shared.ensureBridgeTls()
         }
-        guard let root = resolveServerRoot() else {
-            healthState = .degraded
-            return false
-        }
-        let serverScript = root.appendingPathComponent("server.py").path
-
-        guard FileManager.default.fileExists(atPath: serverScript) else {
+        guard let bridge = resolveBridge() else {
             healthState = .degraded
             return false
         }
@@ -107,24 +81,15 @@ final class ServerManager: ObservableObject {
             }
         }
 
-        guard let python = resolvePython() else {
-            healthState = .degraded
-            return false
-        }
-
         let process = Process()
-        process.launchPath = python
-        process.arguments = ["-B", serverScript]
-        process.currentDirectoryPath = root.path
+        process.executableURL = bridge
 
-        var env = ProcessInfo.processInfo.environment
-        var path = env["PATH"] ?? ""
-        path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:\(path)"
-        env["PATH"] = path
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        // Only pass the environment the bridge needs. The bearer token travels via stdin.
+        var env = ProcessInfo.processInfo.environment.filter {
+            ["HOME", "TZ", "EINK_LAN_PORT", "EINK_DISCOVERY_PORT"].contains($0.key)
+        }
         env["EINK_ACCESS_LOG"] = AppSettings.shared.debugMode ? "1" : "0"
         // The shipped App uses the fixed product port; EINK_PORT remains for direct/dev server runs.
-        env.removeValue(forKey: "EINK_PORT")
         // 监听范围由设置决定，不继承外部环境：默认只听回环，局域网与设备发现
         // 都必须由用户在设置里明确打开（关闭时连 UDP 发现一起停）。
         let lanAccess = AppSettings.shared.bridgeLANEnabled
@@ -143,16 +108,8 @@ final class ServerManager: ObservableObject {
         env["AICC_PARENT_PID"] = "\(ProcessInfo.processInfo.processIdentifier)"
         env["AICC_TOKEN_STDIN"] = "1"
         env["AICC_MAGPIE_URL"] = "http://127.0.0.1:\(AppSettings.shared.magpiePort)"
-        env.removeValue(forKey: "CODEX_SANDBOX_NETWORK_DISABLED")
-        env.removeValue(forKey: "CODEX_SESSION_ID")
-        env.removeValue(forKey: "CODEX_THREAD_ID")
-        env.removeValue(forKey: "CODEX_PERMISSION_PROFILE")
-        if root.path.contains(".app/Contents/Resources/Server") {
-            let dataDirectory = URL(fileURLWithPath: NSHomeDirectory())
-                .appendingPathComponent("Library/Application Support/AICC-Dashboard/data", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
-            env["EINK_DATA_DIR"] = dataDirectory.path
-        }
+        env["EINK_DATA_DIR"] = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/AICC-Dashboard/data", isDirectory: true).path
         process.environment = env
 
         // Set up log files
@@ -222,15 +179,6 @@ final class ServerManager: ObservableObject {
         }
     }
 
-    var dataDirectoryURL: URL? {
-        guard let root = resolveServerRoot() else { return nil }
-        if root.path.contains(".app/Contents/Resources/Server") {
-            return URL(fileURLWithPath: NSHomeDirectory())
-                .appendingPathComponent("Library/Application Support/AICC-Dashboard/data", isDirectory: true)
-        }
-        return root.appendingPathComponent("data", isDirectory: true)
-    }
-
     func restartServer() async -> Bool {
         if ownership == .managed {
             stopOwnedServer(reason: .recovery)
@@ -246,28 +194,14 @@ final class ServerManager: ObservableObject {
         supervisorTask = nil
     }
 
-    /// The interpreter the bridge runs on.
-    ///
-    /// A release build uses the runtime inside the bundle and nothing else: the
-    /// host's `/usr/bin/python3` is 3.9 with LibreSSL, so falling back silently
-    /// would mean "LAN works on the developer's Mac and not on the user's".
-    /// `AICC_DEV=1` is the only way to point it elsewhere.
-    private func resolvePython() -> String? {
-        let choice = PythonRuntime.locate(
+    private func resolveBridge() -> URL? {
+        let bridge = BridgeBinary.locate(
             bundleURL: Bundle.main.bundleURL,
             environment: ProcessInfo.processInfo.environment,
             isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }
         )
-        if let reason = choice.message {
-            runtimeError = reason
-            NSLog("[AICC] %@", reason)
-            return nil
-        }
-        if case .development(let path) = choice {
-            NSLog("[AICC] development runtime in use: %@", path)
-        }
-        runtimeError = nil
-        return choice.path
+        runtimeError = bridge == nil ? "缺少内置桥接程序 aicc-bridge，请重新安装完整的 AICC。" : nil
+        return bridge
     }
 
     private struct LiveHealthResponse: Decodable {
@@ -309,7 +243,7 @@ final class ServerManager: ObservableObject {
         request.timeoutInterval = 1.0
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 return (false, false, false, false, nil)
             }
             guard let health = try? JSONDecoder().decode(LiveHealthResponse.self, from: data),
@@ -335,7 +269,9 @@ final class ServerManager: ObservableObject {
                 && health.serverInstanceID.flatMap(UUID.init(uuidString:)) != nil
             let isOrphan = trusted && health.ppid == 1
 
-            return (true, trusted && versionMatch && buildMatch && bindMatch && health.companion == true, trusted, isOrphan, health.pid)
+            let isRustBridge = http.value(forHTTPHeaderField: "X-AICC-Bridge") == "rust"
+            return (true, trusted && isRustBridge && versionMatch && buildMatch && bindMatch && health.companion == true,
+                    trusted, isOrphan, health.pid)
         } catch {
             return (false, false, false, false, nil)
         }

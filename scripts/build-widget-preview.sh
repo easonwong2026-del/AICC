@@ -8,7 +8,7 @@ mkdir -p "$TEMP_ROOT/source" "$TEMP_ROOT/dmg" "$ROOT/dist"
 tar -C "$ROOT" --exclude=.git --exclude=dist --exclude=outputs --exclude=data \
   --exclude=.macos-backups --exclude=.runtime --exclude=.gradle --exclude=.build \
   --exclude=android/poke-dashboard/app/build --exclude=__pycache__ --exclude=.DS_Store \
-  -cf - . | tar -C "$TEMP_ROOT/source" -xf -
+  --exclude=bridge/target --exclude=account-worker/target -cf - . | tar -C "$TEMP_ROOT/source" -xf -
 python3 - "$TEMP_ROOT/source" <<'PY'
 from pathlib import Path
 import plistlib
@@ -29,7 +29,7 @@ for path in (root / "macos/MenuBarApp/Info.plist", root / "macos/Widget/Info.pli
     info["CFBundleDisplayName"] = "AICC 候选"
     path.write_bytes(plistlib.dumps(info))
 PY
-BUNDLE_SERVER=1 AICC_SIGNING_IDENTITY=- bash "$TEMP_ROOT/source/macos/build-aicc-swiftui.sh"
+AICC_SIGNING_IDENTITY=- bash "$TEMP_ROOT/source/macos/build-aicc-swiftui.sh"
 cp -R "$TEMP_ROOT/source/dist/mac/AICC.app" "$TEMP_ROOT/dmg/AICC-Widget-Preview.app"
 ln -s /Applications "$TEMP_ROOT/dmg/Applications"
 git -C "$ROOT" rev-parse HEAD > "$TEMP_ROOT/dmg/SOURCE_COMMIT.txt"

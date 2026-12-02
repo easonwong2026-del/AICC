@@ -52,7 +52,7 @@ bash scripts/smoke-test-widget-visual.sh
 bash scripts/smoke-test-dashboard-visual.sh
 # Settings visual smoke passed: /private/tmp/aicc-dashboard-qa
 
-BUNDLE_SERVER=1 bash macos/build-aicc-swiftui.sh
+bash macos/build-aicc-swiftui.sh
 # /Users/easonwong/Documents/Codex-Projects/AICC/dist/mac/AICC.app
 # PASS: signed Widget bundle, refresh URL, matching versions and narrow read-only settings permission
 

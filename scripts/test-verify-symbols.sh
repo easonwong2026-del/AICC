@@ -14,7 +14,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/dist/mac/AICC.app"
 SYMBOLS="$ROOT/dist/symbols"
-DMG="$ROOT/dist/AICC-2.13.0.dmg"
+VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+DMG="$ROOT/dist/AICC-$VERSION.dmg"
 VERIFY="$ROOT/scripts/verify-symbols.sh"
 
 if [[ ! -d "$APP" ]] || [[ ! -d "$SYMBOLS" ]]; then
@@ -116,6 +117,54 @@ else
   bad "atos 无法把地址解析到 .swift 行号"; cat "$WORK/out.log" >&2
 fi
 
+# Omitting the bridge cannot turn the manifest into a passing subset.
+NO_BRIDGE="$WORK/no-bridge"
+cp -R "$ARCHIVE" "$NO_BRIDGE"
+sed '/^binary aicc-bridge /d' "$ARCHIVE/manifest.txt" > "$NO_BRIDGE/manifest.txt"
+expect_fail "manifest 缺少桥接记录：拒绝" "缺少 aicc-bridge" \
+  bash "$VERIFY" --app "$APP" --symbols "$NO_BRIDGE"
+
+# LTO may inline the entry point. Prefer bridge text symbols that survived.
+resolve_bridge() {
+  local dw addr resolved
+  dw="$(find "$ARCHIVE/aicc-bridge.dSYM/Contents/Resources/DWARF" -type f)" || return 1
+  [[ -f "$dw" ]] || { echo "Expected one bridge DWARF file: $dw"; return 1; }
+  nm -n "$ARCHIVE/aicc-bridge.unstripped" > "$WORK/bridge-nm.log" 2>&1 || return 1
+  awk '
+    $1 ~ /^[[:xdigit:]]+$/ && $2 ~ /^[tT]$/ {
+      if ($3 ~ /aicc_bridge/) {
+        if (bridge_count < 20) bridge[++bridge_count] = $1
+      } else {
+        if (other_count < 20) other[++other_count] = $1
+      }
+    }
+    END {
+      for (i = 1; i <= bridge_count; i++) print bridge[i]
+      for (i = 1; i <= other_count && bridge_count + i <= 20; i++) print other[i]
+    }' "$WORK/bridge-nm.log" > "$WORK/bridge-addresses"
+  while IFS= read -r addr; do
+    resolved="$(atos -o "$dw" -arch arm64 -l 0x100000000 "0x$addr" 2>&1)" || true
+    printf '0x%s %s\n' "$addr" "$resolved" >> "$WORK/bridge-atos.log"
+    if [[ "$resolved" =~ \.rs:[0-9]+ ]]; then
+      printf '     %s\n' "$resolved"
+      return 0
+    fi
+  done < "$WORK/bridge-addresses"
+  return 1
+}
+
+if resolve_bridge; then
+  ok "atos 能把桥接地址解析到 Rust 源码行"
+else
+  bad "atos 无法把桥接地址解析到 Rust 源码行"
+  for log in "$WORK/bridge-nm.log" "$WORK/bridge-atos.log"; do
+    if [[ -f "$log" ]]; then
+      printf '%s\n' "--- $(basename "$log") ---" >&2
+      sed -n '1,8p' "$log" >&2
+    fi
+  done
+fi
+
 # --- 7. DMG hash mismatch ---------------------------------------------------
 if [[ -f "$DMG" ]]; then
   expect_ok "真实 DMG + manifest：通过" \
@@ -123,7 +172,7 @@ if [[ -f "$DMG" ]]; then
   expect_fail "换一个 DMG 来对：拒绝" "DMG sha256" \
     bash "$VERIFY" --app "$APP" --symbols "$ARCHIVE" --dmg "$APP/Contents/MacOS/AICC"
 else
-  echo "SKIP: 没有 dist/AICC-2.13.0.dmg，跳过 DMG 用例"
+  echo "SKIP: 没有 ${DMG}，跳过 DMG 用例"
 fi
 
 echo
@@ -131,4 +180,4 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo "FAILED: $FAIL 项失败，$PASS 项通过" >&2
   exit 1
 fi
-echo "PASS: $PASS 项全部通过（含 5 个必须拒绝的负向用例）"
+echo "PASS: $PASS 项全部通过（含归档与桥接负向用例）"
