@@ -48,6 +48,7 @@ security-framework = "3"
 tempfile = "3"
 
 [profile.release]
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = "symbols"
