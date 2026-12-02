@@ -65,6 +65,7 @@ struct GeneralSettingsSection: View {
                 SettingsRowDivider()
 
                 updateCheckRows
+                updateDownloadRow
 
                 SettingsRowDivider()
 
@@ -115,6 +116,7 @@ struct GeneralSettingsSection: View {
             ) {
                 Button("下载安装包") { model.openUpdateDownload(info) }
                     .buttonStyle(ConsolePrimaryButtonStyle())
+                    .disabled(model.updateDownloadState.isBusy)
             }
             HStack(spacing: 8) {
                 Spacer(minLength: 8)
@@ -142,6 +144,38 @@ struct GeneralSettingsSection: View {
             }
         case .notConfigured:
             SettingsRow(title: "版本更新", detail: "未配置更新源") {
+                Button("打开发布页") { model.openReleasePage() }
+                    .buttonStyle(ConsoleSecondaryButtonStyle())
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var updateDownloadRow: some View {
+        switch model.updateDownloadState {
+        case .idle:
+            EmptyView()
+        case .downloading(let receivedBytes):
+            let megabytes = Double(receivedBytes) / 1_000_000
+            SettingsRow(
+                title: "正在下载…",
+                detail: "已下载 \(megabytes.formatted(.number.precision(.fractionLength(1)))) MB"
+            ) {
+                Button("取消") { model.cancelUpdateDownload() }
+                    .buttonStyle(ConsoleSecondaryButtonStyle())
+            }
+        case .verifying:
+            SettingsRow(title: "正在校验安装包…") {
+                Button("取消") { model.cancelUpdateDownload() }
+                    .buttonStyle(ConsoleSecondaryButtonStyle())
+            }
+        case .ready:
+            SettingsRow(title: "安装包下载完成", detail: "已校验，双击挂载后拖入 Applications", detailTone: .ok) {
+                Button("在 Finder 中显示") { model.revealUpdateDownload() }
+                    .buttonStyle(ConsoleSecondaryButtonStyle())
+            }
+        case .failed(let message):
+            SettingsRow(title: "安装包下载失败", detail: message, detailTone: .error) {
                 Button("打开发布页") { model.openReleasePage() }
                     .buttonStyle(ConsoleSecondaryButtonStyle())
             }

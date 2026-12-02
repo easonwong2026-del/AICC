@@ -723,6 +723,7 @@ class AICCAppDelegate: NSObject, NSApplicationDelegate {
         updateCheckTask?.cancel()
         updateCheckTask = nil
         updateObserverCancellables.removeAll()
+        UpdateService.shared.cancelUpdateDownload()
         updateAvailableMenuItem = nil
         TravelAutomationService.shared.stop()
         consoleCoordinator?.tearDown()

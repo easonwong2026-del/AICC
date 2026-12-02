@@ -1,3 +1,5 @@
+import Combine
+import CryptoKit
 import Foundation
 import XCTest
 @testable import AICCCore
@@ -61,6 +63,50 @@ private final class BlockingUpdateSession: UpdateURLSession, @unchecked Sendable
         lock.unlock()
         active?.resume(throwing: error)
     }
+}
+
+private final class StubDownloadProtocol: URLProtocol, @unchecked Sendable {
+    static let payload = Data("mock DMG contents".utf8)
+    static let sha256 = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+
+    static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubDownloadProtocol.self]
+        configuration.timeoutIntervalForResource = 5
+        return URLSession(configuration: configuration)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        if let redirectHost = url.query {
+            let destination = URL(string: "https://\(redirectHost)/redirected.dmg")!
+            let response = HTTPURLResponse(
+                url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+                headerFields: ["Location": destination.absoluteString]
+            )!
+            client.urlProtocol(self, wasRedirectedTo: URLRequest(url: destination), redirectResponse: response)
+            client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "1"]
+        )!
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path.hasPrefix("/pending/") {
+            client.urlProtocol(self, didLoad: Data(repeating: 1, count: 256 * 1024))
+            return
+        }
+        client.urlProtocol(self, didLoad: Self.payload.prefix(4))
+        client.urlProtocol(self, didLoad: Self.payload.dropFirst(4))
+        client.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 @MainActor
@@ -268,6 +314,165 @@ final class UpdateServiceTests: XCTestCase {
         XCTAssertEqual(info.version, "2.15.1")
         XCTAssertEqual(info.sha256, sha256)
         XCTAssertEqual(info.releaseSummary, summary)
+    }
+
+    func testManifestSHA256NormalizesUppercaseAndRejectsMalformedValues() async throws {
+        let valid = String(repeating: "a1", count: 32)
+        let manifestURL = URL(string: "https://updates.example.test/manifest.json")!
+        let malformed: [Any] = [
+            "", String(valid.dropLast()), valid + "0", "g" + String(valid.dropFirst()),
+            " " + valid, NSNull(), 123,
+        ]
+        for candidate in [valid, valid.uppercased()] as [Any] + malformed {
+            let data = try JSONSerialization.data(withJSONObject: ["version": "2.5.1", "sha256": candidate])
+            let session = StubUpdateSession(
+                result: .success((data, response(url: manifestURL.absoluteString)))
+            )
+            let service = UpdateService(
+                currentVersion: AppVersionInfo(shortVersion: "2.5.0", build: "4"),
+                manifestURL: manifestURL,
+                session: session
+            )
+
+            let state = await service.checkForUpdates()
+
+            if let value = candidate as? String, [valid, valid.uppercased()].contains(value) {
+                XCTAssertEqual(state, .updateAvailable(UpdateInfo(version: "2.5.1", sha256: valid)))
+            } else {
+                XCTAssertEqual(state, .failed("更新清单格式无效"), "Accepted \(candidate)")
+            }
+        }
+    }
+
+    func testVerifiedDownloadWritesTemporaryFileAndRevealsIt() async throws {
+        var revealed: [URL] = []
+        let service = makeDownloadService { revealed.append($0) }
+        defer { service.cancelUpdateDownload() }
+        let info = UpdateInfo(
+            version: "2.5.1",
+            downloadURL: URL(string: "https://updates.example.test/.AICC%3A%5CTest.dmg"),
+            sha256: StubDownloadProtocol.sha256
+        )
+
+        await service.downloadUpdate(info)
+
+        guard case .ready(let fileURL) = service.downloadState else {
+            return XCTFail("Expected a verified file, got \(service.downloadState)")
+        }
+        let directory = fileURL.deletingLastPathComponent()
+        XCTAssertEqual(directory.deletingLastPathComponent().standardizedFileURL.path,
+                       FileManager.default.temporaryDirectory.standardizedFileURL.path)
+        XCTAssertEqual(fileURL.lastPathComponent, "AICC__Test.dmg")
+        let data = try Data(contentsOf: fileURL)
+        XCTAssertEqual(SHA256.hash(data: data), SHA256.hash(data: StubDownloadProtocol.payload))
+        XCTAssertNotNil(try fileURL.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties)
+        XCTAssertEqual(revealed, [fileURL])
+        XCTAssertEqual(service.state, .idle)
+
+        service.cancelUpdateDownload()
+        XCTAssertEqual(service.downloadState, .idle)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testDownloadHashMismatchRemovesFileWithoutRevealingIt() async throws {
+        let service = makeDownloadService { _ in XCTFail("Revealed an unverified file") }
+        defer { service.cancelUpdateDownload() }
+        let fileName = "\(UUID().uuidString).dmg"
+        let info = UpdateInfo(
+            version: "2.5.1",
+            downloadURL: URL(string: "https://updates.example.test/\(fileName)"),
+            sha256: String(repeating: "0", count: 64)
+        )
+        var candidate: URL?
+        let observer = service.$downloadState.sink { state in
+            guard state == .verifying else { return }
+            candidate = self.temporaryDownload(named: fileName)
+        }
+        defer { observer.cancel() }
+
+        await service.downloadUpdate(info)
+
+        XCTAssertEqual(service.downloadState, .failed("安装包校验失败，请到 Release 页面手动下载"))
+        let fileURL = try XCTUnwrap(candidate)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.deletingLastPathComponent().path))
+    }
+
+    func testDownloadByteLimitCountsActualBytesEvenWithSmallContentLength() async {
+        let service = makeDownloadService(byteLimit: 5) { _ in XCTFail("Revealed an oversized file") }
+        let info = UpdateInfo(
+            version: "2.5.1",
+            downloadURL: URL(string: "https://updates.example.test/AICC.dmg"),
+            sha256: StubDownloadProtocol.sha256
+        )
+
+        await service.downloadUpdate(info)
+
+        XCTAssertEqual(service.downloadState, .failed("安装包体积超出 200 MB 限制"))
+    }
+
+    func testDownloadRejectsHTTPAndRedirectToUntrustedHost() async {
+        var revealed: [URL] = []
+        let service = makeDownloadService { revealed.append($0) }
+        defer { service.cancelUpdateDownload() }
+        let http = UpdateInfo(
+            version: "2.5.1",
+            downloadURL: URL(string: "http://updates.example.test/AICC.dmg"),
+            sha256: StubDownloadProtocol.sha256
+        )
+        let redirect = UpdateInfo(
+            version: "2.5.1",
+            downloadURL: URL(string: "https://updates.example.test/AICC.dmg?untrusted.example.net"),
+            sha256: StubDownloadProtocol.sha256
+        )
+        let trustedRedirect = UpdateInfo(
+            version: "2.5.1",
+            downloadURL: URL(string: "https://updates.example.test/AICC.dmg?release-assets.githubusercontent.com"),
+            sha256: StubDownloadProtocol.sha256
+        )
+
+        await service.downloadUpdate(http)
+        XCTAssertEqual(service.downloadState, .failed("安装包下载地址无效"))
+
+        await service.downloadUpdate(redirect)
+        XCTAssertEqual(service.downloadState, .failed("更新服务器返回 HTTP 302"))
+        XCTAssertTrue(revealed.isEmpty)
+
+        await service.downloadUpdate(trustedRedirect)
+        guard case .ready(let fileURL) = service.downloadState else {
+            return XCTFail("Expected the GitHub CDN redirect to succeed, got \(service.downloadState)")
+        }
+        XCTAssertEqual(revealed, [fileURL])
+    }
+
+    func testCancelRemovesPartialDownloadAndDuplicateClickDoesNotStartAnother() async throws {
+        let service = makeDownloadService { _ in XCTFail("Revealed a canceled file") }
+        defer { service.cancelUpdateDownload() }
+        let fileName = "\(UUID().uuidString).dmg"
+        let pending = UpdateInfo(
+            version: "2.5.1",
+            downloadURL: URL(string: "https://updates.example.test/pending/\(fileName)"),
+            sha256: StubDownloadProtocol.sha256
+        )
+        let duplicate = UpdateInfo(
+            version: "2.5.1",
+            downloadURL: URL(string: "https://updates.example.test/duplicate.dmg"),
+            sha256: StubDownloadProtocol.sha256
+        )
+        let download = Task { await service.downloadUpdate(pending) }
+        while service.downloadState == .idle || service.downloadState == .downloading(receivedBytes: 0) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let candidate = try XCTUnwrap(temporaryDownload(named: fileName))
+
+        await service.downloadUpdate(duplicate)
+        guard case .downloading = service.downloadState else {
+            return XCTFail("Expected the original download to remain in progress")
+        }
+        service.cancelUpdateDownload()
+        await download.value
+
+        XCTAssertEqual(service.downloadState, .idle)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: candidate.deletingLastPathComponent().path))
     }
 
     func testSameVersionHigherBuildReportsUpdateAvailable() async throws {
@@ -531,5 +736,27 @@ final class UpdateServiceTests: XCTestCase {
             httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json"]
         )!
+    }
+
+    private func makeDownloadService(
+        byteLimit: Int = UpdateService.maximumDownloadBytes,
+        reveal: @escaping @MainActor (URL) -> Void
+    ) -> UpdateService {
+        UpdateService(
+            manifestURL: URL(string: "https://updates.example.test/manifest.json"),
+            downloadSession: StubDownloadProtocol.makeSession(),
+            downloadByteLimit: byteLimit,
+            revealDownloadInFinder: reveal
+        )
+    }
+
+    private func temporaryDownload(named fileName: String) -> URL? {
+        let manager = FileManager.default
+        let entries = try? manager.contentsOfDirectory(
+            at: manager.temporaryDirectory, includingPropertiesForKeys: nil
+        )
+        return entries?.lazy.filter { $0.lastPathComponent.hasPrefix("AICC-update-") }
+            .map { $0.appendingPathComponent(fileName) }
+            .first { manager.fileExists(atPath: $0.path) }
     }
 }

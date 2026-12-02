@@ -323,7 +323,7 @@ struct UpdateInfo: Codable, Equatable, Sendable {
         self.downloadURL = downloadURL
         self.releaseNotesURL = releaseNotesURL
         self.publishedAt = publishedAt
-        self.sha256 = sha256
+        self.sha256 = sha256.flatMap(Self.normalizedSHA256)
         self.releaseSummary = releaseSummary
     }
 
@@ -358,8 +358,27 @@ struct UpdateInfo: Codable, Equatable, Sendable {
         self.downloadURL = try Self.decodeOptionalHTTPSURL(container, key: .downloadURL)
         self.releaseNotesURL = try Self.decodeOptionalHTTPSURL(container, key: .releaseNotesURL)
         self.publishedAt = try Self.decodeOptionalString(container, key: .publishedAt)
-        self.sha256 = try Self.decodeOptionalString(container, key: .sha256)
+        if container.contains(.sha256) {
+            let value = try container.decode(String.self, forKey: .sha256)
+            guard let sha256 = Self.normalizedSHA256(value) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .sha256,
+                    in: container,
+                    debugDescription: "Update SHA-256 must contain 64 hexadecimal digits"
+                )
+            }
+            self.sha256 = sha256
+        } else {
+            self.sha256 = nil
+        }
         self.releaseSummary = try Self.decodeOptionalString(container, key: .releaseSummary)
+    }
+
+    private static func normalizedSHA256(_ value: String) -> String? {
+        guard value.utf8.count == 64,
+              value.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
+        else { return nil }
+        return value.lowercased()
     }
 
     private static func decodeOptionalString(
@@ -397,6 +416,21 @@ enum UpdateCheckState: Equatable, Sendable {
     case incompatibleSystem(UpdateInfo, requiredVersion: String)
     case failed(String)
     case notConfigured
+}
+
+enum UpdateDownloadState: Equatable, Sendable {
+    case idle
+    case downloading(receivedBytes: Int)
+    case verifying
+    case ready(URL)
+    case failed(String)
+
+    var isBusy: Bool {
+        switch self {
+        case .downloading, .verifying: return true
+        case .idle, .ready, .failed: return false
+        }
+    }
 }
 
 enum UpdateManifestConfiguration {
