@@ -25,7 +25,7 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn inside_app(path: &Path) -> bool {
+pub(crate) fn inside_app(path: &Path) -> bool {
     path.ancestors().any(|part| {
         part.extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))

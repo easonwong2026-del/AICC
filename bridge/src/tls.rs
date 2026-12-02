@@ -49,15 +49,9 @@ pub fn self_test() -> Result<(), rustls::Error> {
 }
 
 fn directory(root: &Path) -> io::Result<PathBuf> {
-    let current = root.join("current");
-    if current
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.is_symlink())
-    {
-        if let Ok(target) = current.canonicalize() {
-            if target.is_dir() {
-                return Ok(target);
-            }
+    if let Ok(target) = root.join("current").canonicalize() {
+        if target.is_dir() {
+            return Ok(target);
         }
     }
     root.canonicalize()
@@ -121,6 +115,9 @@ pub fn load(root: &Path) -> io::Result<Identity> {
 
     let key_file = storage::open_regular(&root.join("server.key"))?;
     if key_file.metadata()?.permissions().mode() & 0o077 != 0 {
+        if storage::inside_app(&root) {
+            return Err(invalid("cannot tighten a server key inside an app bundle"));
+        }
         key_file.set_permissions(Permissions::from_mode(0o600))?;
     }
     let mut pem_key = Vec::new();

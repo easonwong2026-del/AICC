@@ -805,6 +805,20 @@ fn worker_certificate_lan_tls_udp_and_magpie_interoperate() {
         true
     );
     flat.shutdown();
+    let current = certs.join("current");
+    fs::create_dir(&current).unwrap();
+    for name in ["ca.pem", "server.pem", "server.key", "identity.json"] {
+        fs::rename(certs.join(name), current.join(name)).unwrap();
+    }
+    let mut directory = Bridge::start(root.path(), &settings[..2]);
+    assert_eq!(
+        directory
+            .request("GET", "/api/health/live", host_headers(), "")
+            .body["lan_serving"],
+        true
+    );
+    directory.shutdown();
+
     for malformed in [
         "short".to_owned(),
         "!".repeat(43) + "=",
@@ -812,7 +826,7 @@ fn worker_certificate_lan_tls_udp_and_magpie_interoperate() {
     ] {
         let mut identity = worker.clone();
         identity["spki"] = json!(malformed);
-        fs::write(certs.join("identity.json"), identity.to_string()).unwrap();
+        fs::write(current.join("identity.json"), identity.to_string()).unwrap();
         let mut closed = Bridge::start(root.path(), &settings[..2]);
         let live = closed
             .request("GET", "/api/health/live", host_headers(), "")
