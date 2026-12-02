@@ -358,7 +358,8 @@ if sha256 != expected_sha:
     sys.exit("DMG checksum file changed during publication")
 
 # Release notes may open with a prose paragraph after the title.
-intro = pathlib.Path(notes).read_text(encoding="utf-8").lstrip()
+text = pathlib.Path(notes).read_bytes().decode("utf-8")
+intro = text.replace("\r\n", "\n").replace("\r", "\n").lstrip()
 intro = re.sub(r"^#[ \t][^\n]*(?:\n|$)", "", intro).lstrip()
 paragraph = re.split(r"\n[ \t]*\n", intro, maxsplit=1)[0]
 summary = " ".join(paragraph.split())
@@ -373,7 +374,7 @@ updated = {
     "publishedAt": published,
     "sha256": sha256,
 }
-if summary and not re.match(r"^(?:[#>`~<]|[-*+]\s|\d+[.)]\s|-{3,}|\*{3,})", summary):
+if summary and not re.search(r"^(?:[#>`~<]|[-*+]\s|\d+[.)]\s|-{3,})|\*\*|\]\(", summary):
     updated["releaseSummary"] = summary if len(summary) <= 160 else summary[:159].rstrip() + "…"
 if updated == current:
     print("manifest already current")

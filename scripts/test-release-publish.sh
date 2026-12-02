@@ -357,6 +357,47 @@ OUT="$("$DIR/scripts/release-publish.sh" --dry-run 2>&1)"; CODE=$?
 check "exits non-zero" "[[ $CODE -ne 0 ]]"
 check "names build-dmg.sh" "grep -q 'run: bash macos/build-dmg.sh' <<<'$OUT'"
 
+# Run the same publication and schema checks for each release-note format.
+check_notes() {
+  local name="$1" notes="$2" expected="$3" dir output status
+  dir="$(make_repo "$name")"
+  printf '%s' "$notes" > "$dir/docs/releases/9.9.9.md"
+  git -C "$dir" commit -qam "set release notes"
+  tag_head "$dir"
+  fresh_state "$name"
+  output="$(AICC_RELEASE_TOKEN=dummy "$dir/scripts/release-publish.sh" 2>&1)"; status=$?
+  if [[ $status -eq 0 ]]; then ok "publish succeeds"; else bad "$output"; fi
+  if python3 - "$dir/updates/aicc-update.json" "$expected" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as manifest_file:
+    manifest = json.load(manifest_file)
+expected = sys.argv[2]
+if expected:
+    assert manifest["releaseSummary"] == expected, manifest.get("releaseSummary")
+else:
+    assert "releaseSummary" not in manifest, manifest["releaseSummary"]
+PY
+  then
+    ok "manifest has the expected summary"
+  else
+    bad "manifest summary did not match"
+  fi
+  check "published manifest passes schema validation" "bash '$dir/scripts/validate-update-manifest.sh' >/dev/null"
+}
+
+echo "case 16: 161 characters truncate to 160 including the ellipsis"
+LONG_SUMMARY="$(printf 'a%.0s' {1..161})"
+check_notes longsummary "$(printf '# Notes\n\n%s\n\n## Details\n' "$LONG_SUMMARY")" "${LONG_SUMMARY:0:159}…"
+
+echo "case 17: CRLF notes use only the opening paragraph"
+check_notes crlf $'# Notes\r\n\r\nLine one.\r\nLine two.\r\n\r\n## Details\r\nMore text.\r\n' "Line one. Line two."
+
+echo "case 18: inline Markdown in the first paragraph suppresses the summary"
+check_notes bold $'# Notes\n\nFixes **important** regressions.\n' ""
+check_notes link $'# Notes\n\nSee [the notes](https://example.com/too-long).\n' ""
+
 # ---------------------------------------------------------------- summary
 echo
 echo "release-publish mock tests: $PASS passed, $FAIL failed"
