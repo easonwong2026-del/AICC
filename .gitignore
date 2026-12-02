@@ -29,5 +29,6 @@ dist/
 outputs/
 .workbuddy/
 
-# Rust account worker build output
+# Rust build output
 account-worker/target/
+bridge/target/
