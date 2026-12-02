@@ -65,14 +65,18 @@ echo 2.13.0 > VERSION
 $EDITOR docs/releases/2.13.0.md          # 按 docs/releases/2.11.0.md 的六节结构写
 
 # 2) 构建产物（默认用本机固定证书签名，未公证）
-bash macos/build-release-mac.sh          # 产出 dist/AICC-2.13.0.dmg
+bash macos/build-dmg.sh                  # 产出 dist/AICC-2.13.0.dmg
 
-# 3) 提交并打 tag（构建号在 macos/MenuBarApp/Info.plist 里手动 +1）
+# 3) 提交并推送（构建号在 macos/MenuBarApp/Info.plist 里手动 +1）
 git add -A && git commit -m "chore(release): 2.13.0"
-git tag -a v2.13.0 -m "AICC 2.13.0 / macOS Build 25"
-git push origin main --tags
+git push origin main
 
-# 4) 一条命令发版
+# 4) 手动运行 DMG CI 验收，确认本次提交的 macos-dmg 通过后继续
+gh workflow run ci.yml -f run_mode=only-swift
+
+# 5) 打 tag 并发布
+git tag -a v2.13.0 -m "AICC 2.13.0 / macOS Build 25"
+git push origin v2.13.0
 bash scripts/release-publish.sh --dry-run    # 先看要做什么
 bash scripts/release-publish.sh              # 建 release、传 dmg + sha256、更新清单并推 main
 ```
@@ -87,9 +91,11 @@ sha256，与 `dist/symbols/<version>-<build>/manifest.txt` 逐项比对，并对
 实际无法符号化"的包。
 
 对应关系是：**清单里的 UUID = 卷内二进制 UUID = dSYM UUID，sha256 取的是签名后、
-即用户实际安装的那一份**。公证 + staple 会再改一次 DMG 字节，所以
-`build-release-mac.sh` 收尾时只复核 UUID 链，并把最终的
-`dmg_sha256_final` 记进清单。
+即用户实际安装的那一份**。
+
+需要 Developer ID 签名和 Apple 公证时，可在配置 `AICC_SIGNING_IDENTITY` 与
+`AICC_NOTARY_PROFILE` 后使用 `bash macos/build-release-mac.sh` 构建公证发布件。
+公证后的 staple 会改变 DMG 字节，脚本会复核 UUID 链并将 `dmg_sha256_final` 记入清单。
 
 手工复核（任意时刻都可跑）：
 
@@ -119,7 +125,7 @@ UUID 必然不同；即使同一 job，也只是"那个 job 的产物"。用户�
 **在打了 Tag 的那个提交上执行**：脚本要求本地 Tag 解析出的 commit 等于 `HEAD`，并且 `origin`
 上同一个 Tag 指向同一 commit。在别的分支或更晚的提交上跑会直接拒绝。
 
-三条安全约束（2026-11-18 复审后加固，`scripts/test-release-publish.sh` 覆盖）：
+### 安全约束
 
 0. **符号门在发布前**：`release-publish.sh` 启动时会校验
    `dist/symbols/<version>-<build>/manifest.txt` 存在，且该归档与本机 DMG 一致
@@ -130,16 +136,17 @@ UUID 必然不同；即使同一 job，也只是"那个 job 的产物"。用户�
 1. **`--dry-run` 不要求 Tag 存在。** 它的用途就是"打 Tag 之前先看计划"，
    现在只在实跑时强制本地与 `origin` 都有 Tag。
 2. **上传失败立刻中止。** DMG 或 `.sha256` 的 HTTP 码不是 2xx 就直接 `die`，
-   不碰 `updates/aicc-update.json`、不提交、不推送；上传完还会回查两个资产确实挂在
-   release 上，再动清单。
+   不碰 `updates/aicc-update.json`、不提交、不推送。脚本在复用已有资产前和上传后核对
+   GitHub 返回的 SHA-256，两项资产都与本机产物一致后才更新清单。
 3. **查询失败不许当成"不存在"**：Release 查询只有明确 404 才允许创建；资产列表查询必须
    200 且是合法 JSON。401/403/429/5xx/超时/坏 JSON 一律停下。
 4. **Tag 必须指向正确提交**：本地 `vX.Y.Z` 解析出的 commit 必须等于 `HEAD`，`origin` 上的同一个
    Tag 也必须指向同一 commit。只"存在"不够。
-5. **Mock 测试**：`bash scripts/test-release-publish.sh` 用假 `curl` + 本地 bare 仓库跑十种场景
-   （dry-run 无 Tag、DMG/sha256 上传失败、实跑无 Tag、Release 查询 500 / 坏 JSON、
-   资产列表 500、本地/远端 Tag 指向别处、正常路径；共 41 条断言），
-   断言失败时没有任何副作用。CI 的 `swift-test` job 会跑它。
+5. **更新清单**：`sha256` 来自随 DMG 发布的 `.sha256` 文件。发布说明可在标题后写一段
+   简短纯文本作为 `releaseSummary`，脚本将该段折成单行并限制在 160 个字符。
+   旧清单允许省略这两个字段。
+6. **Mock 测试**：`bash scripts/test-release-publish.sh` 用假 `curl` 和本地 bare 仓库覆盖
+   查询、上传、Tag、摘要、资产校验和推送。CI 的 `swift-test` job 会跑它。
 
 ## 3. 排障
 

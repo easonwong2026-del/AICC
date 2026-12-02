@@ -2,7 +2,7 @@
 
 给在另一台机器（或新会话）接着做的人看的：仓库当前状态、构建发版方式、关键约束与后续 Backlog。
 
-- **当前分支与版本**：`main` — **v2.14.1 / macOS Build 28**（含 PR #124 夜间轮换空闲探测 & 借用授权过期镜像修复，以及 PR #125 10 分钟静默刷新 & 控制台交互打磨）
+- **当前分支与版本**：`main` — **v2.15.1 / macOS Build 30**（PR #132 修复账号详情页交互，并改进 Magpie 借用授权遇到 401 时的回退）
 - **运行环境**：macOS 14+ / Apple Silicon + Command Line Tools（Swift 6.3.3），**不需要 Xcode**；Rust `1.89+`（`account-worker`）；内置 Python 3.14 运行时。
 
 ---
@@ -11,7 +11,7 @@
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
-| macOS 主控制台（UI V5） | 已上线（2.14.0 / 2.14.1） | 总览 / AI 账号 / 额度看板 / 任务中心 / 设置中心 / 自动计划中心 + 菜单栏退出 |
+| macOS 主控制台（UI V5） | 已上线（2.15.1） | 总览 / AI 账号 / 额度看板 / 任务中心 / 设置中心 / 自动计划中心 + 菜单栏退出 |
 | macOS 桌面小组件 | 稳定 | Small / Medium 通用额度卡片 + Large 四页看板（深链翻页） |
 | Rust `account-worker` | 稳定 | 账号、签到、成长、旅行、Credits、夜间轮换、凭据存储、TLS 证书管理 |
 | 内置 Python 桥接 | 稳定 | 本机 `127.0.0.1:8765` HTTP；局域网 `0.0.0.0:8767` HTTPS（TLS 1.3 + SPKI Pinning） |
@@ -81,6 +81,10 @@ bash scripts/smoke-test-board-visual.sh
 
 ## 5. 下一步 Backlog（P1 / P2）
 
-1. **结构拆分（PR-D）**：按业务域拆分 `account-worker/src/handlers.rs`（7,200+ 行）与 Swift 大文件，降低后续变更回归成本。
-2. **瘦身与内存收尾（PR-B3 / PR-C）**：评估 Rust `opt-level = "z"`，以及关闭桥接时不常驻 Python 进程（预计可省 24–29 MB 内存）。
+已合入的 PR #127 完成了 `account-worker/src/handlers.rs` 的按业务域拆分。Wave 1 的 MIT 许可、
+更新清单校验、Rust release 瘦身和 CI 缓存及 DMG 门控改动已提交到独立分支，等待审核。
+GitHub 已开启合并后自动删除分支，`main` 禁止删除与强推。
+
+1. **结构拆分（PR-D）**：评估 Swift 大文件的按业务域拆分，降低后续变更回归成本。
+2. **瘦身与内存收尾（PR-B3 / PR-C）**：用发布构建继续验收 worker 故障恢复，并评估关闭桥接时不常驻 Python 进程（预计可省 24–29 MB 内存）。
 3. **长期路线择一推进**：Developer ID 公证分发 / Android 通用客户端与手机小组件（#13）/ 新平台额度与账号接入（#14）。

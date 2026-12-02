@@ -56,7 +56,7 @@ APP_PLIST="dist/mac/AICC.app/Contents/Info.plist"
 die() { echo "error: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
 
-[[ -f "$DMG" ]] || die "missing $DMG — run: bash macos/build-release-mac.sh"
+[[ -f "$DMG" ]] || die "missing $DMG — run: bash macos/build-dmg.sh"
 [[ -f "$NOTES" ]] || die "missing $NOTES — write the release notes first"
 [[ -f "$APP_PLIST" ]] || die "missing $APP_PLIST — build the app first"
 BUILD="$(plutil -extract CFBundleVersion raw -o - "$APP_PLIST")"
@@ -224,6 +224,37 @@ PY
 fi
 
 # ---- assets --------------------------------------------------------------
+verified_asset_names() {
+  python3 - "$1" "$DMG" "$SHA" "$EXPECTED_SHA" "$2" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+response, dmg, checksum, expected_sha, mode = sys.argv[1:]
+try:
+    data = json.loads(Path(response).read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError
+    assets = {asset["name"]: asset.get("digest") for asset in data}
+except (AttributeError, KeyError, TypeError, ValueError):
+    sys.exit("asset list is not valid JSON asset metadata")
+
+expected = {
+    Path(dmg).name: expected_sha,
+    Path(checksum).name: hashlib.sha256(Path(checksum).read_bytes()).hexdigest(),
+}
+for name, digest in expected.items():
+    if name not in assets:
+        if mode == "required":
+            sys.exit(f"asset {name} is missing from the release")
+        continue
+    if assets[name] != f"sha256:{digest}":
+        sys.exit(f"asset {name} does not match the local sha256")
+    print(name)
+PY
+}
+
 # 先一次拿到资产列表：查询失败必须停下，不能把 401/500/超时/坏 JSON 当成“没有资产”。
 # bash 3.2 没有 mapfile，用 while read 往数组里塞。
 ASSET_NAMES=()
@@ -235,20 +266,8 @@ if [[ -n "$RELEASE_ID" && $DRY_RUN -eq 0 ]]; then
     rm -f "$ASSETS_BODY"
     die "asset list query failed with HTTP $CODE — refusing to guess"
   fi
-  NAMES="$(python3 - "$ASSETS_BODY" <<'PY'
-import json, sys
-try:
-    data = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    sys.exit(2)
-if not isinstance(data, list):
-    sys.exit(3)
-for asset in data:
-    name = asset.get("name")
-    if name:
-        print(name)
-PY
-)" || { rm -f "$ASSETS_BODY"; die "asset list is not valid JSON"; }
+  NAMES="$(verified_asset_names "$ASSETS_BODY" existing)" \
+    || { rm -f "$ASSETS_BODY"; die "existing asset verification failed — manifest left untouched"; }
   rm -f "$ASSETS_BODY"
   while IFS= read -r line; do
     [[ -n "$line" ]] && ASSET_NAMES+=("$line")
@@ -304,23 +323,12 @@ if [[ $DRY_RUN -eq 0 ]]; then
     rm -f "$VERIFY_BODY"
     die "post-upload asset check failed with HTTP $CODE"
   fi
-  VERIFIED="$(python3 - "$VERIFY_BODY" <<'PY'
-import json, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-for asset in data:
-    name = asset.get("name")
-    if name:
-        print(name)
-PY
-)" || { rm -f "$VERIFY_BODY"; die "post-upload asset list is not valid JSON"; }
+  if ! verified_asset_names "$VERIFY_BODY" required >/dev/null; then
+    rm -f "$VERIFY_BODY"
+    die "post-upload asset verification failed — manifest left untouched"
+  fi
   rm -f "$VERIFY_BODY"
-  for FILE in "$DMG" "$SHA"; do
-    NAME="$(basename "$FILE")"
-    if ! printf '%s\n' "$VERIFIED" | grep -Fxq "$NAME"; then
-      die "asset $NAME is missing from release $RELEASE_ID — manifest left untouched"
-    fi
-  done
-  say "both assets verified on the release"
+  say "both asset digests verified on the release"
 fi
 
 # ---- update manifest -----------------------------------------------------
@@ -341,20 +349,44 @@ print(published)
 PY
 )" || { rm -f "$REL_BODY"; die "release has no published_at — refusing to write a manifest without it"; }
   rm -f "$REL_BODY"
-  MIN_SYS="$(plutil -extract LSMinimumSystemVersion raw -o - "$APP_PLIST" 2>/dev/null || plutil -extract LSMinimumSystemVersion raw -o - "macos/MenuBarApp/Info.plist" 2>/dev/null || true)"
-  python3 - "$VERSION" "$BUILD" "$PUBLISHED" "$OWNER" "$REPO" "$MIN_SYS" <<'PY'
-import json, pathlib, sys
-version, build, published, owner, repo, min_sys = sys.argv[1:7]
+  python3 - "$VERSION" "$BUILD" "$PUBLISHED" "$OWNER" "$REPO" "$APP_PLIST" "$SHA" "$EXPECTED_SHA" "$NOTES" <<'PY'
+import json, pathlib, plistlib, re, sys
+version, build, published, owner, repo, app_plist, checksum, expected_sha, notes = sys.argv[1:]
+sha256 = pathlib.Path(checksum).read_text(encoding="utf-8").strip()
+if sha256 != expected_sha:
+    sys.exit("DMG checksum file changed during publication")
+
+# Release notes may open with a prose paragraph after the title.
+text = pathlib.Path(notes).read_bytes().decode("utf-8")
+intro = text.replace("\r\n", "\n").replace("\r", "\n").lstrip()
+intro = re.sub(r"^#[ \t][^\n]*(?:\n|$)", "", intro).lstrip()
+paragraph = re.split(r"\n[ \t]*\n", intro, maxsplit=1)[0]
+summary = " ".join(paragraph.split())
 path = pathlib.Path("updates/aicc-update.json")
 current = json.loads(path.read_text(encoding="utf-8"))
+min_sys = current.get("minimumSystemVersion", "14.0")
+for plist_path in (app_plist, "macos/MenuBarApp/Info.plist"):
+    try:
+        with open(plist_path, "rb") as plist_file:
+            value = plistlib.load(plist_file).get("LSMinimumSystemVersion")
+    except FileNotFoundError:
+        continue
+    candidate = value.strip() if isinstance(value, str) else ""
+    if re.fullmatch(r"\d+(?:\.\d+){0,2}", candidate):
+        min_sys = candidate
+        break
+
 updated = {
     "version": version,
     "build": build,
-    "minimumSystemVersion": min_sys.strip() or current.get("minimumSystemVersion", "14.0"),
+    "minimumSystemVersion": min_sys,
     "downloadURL": f"https://github.com/{owner}/{repo}/releases/download/v{version}/AICC-{version}.dmg",
     "releaseNotesURL": f"https://github.com/{owner}/{repo}/releases/tag/v{version}",
     "publishedAt": published,
+    "sha256": sha256,
 }
+if summary and not re.search(r"^(?:[#>`~<]|[-*+]\s|\d+[.)]\s|-{3,})|\*\*|\]\(", summary):
+    updated["releaseSummary"] = summary if len(summary) <= 160 else summary[:159].rstrip() + "…"
 if updated == current:
     print("manifest already current")
 else:

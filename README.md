@@ -5,7 +5,7 @@
 AICC 提供 macOS 主控制台、桌面小组件与 Android 墨水屏看板，覆盖 Magpie 全服务商额度以及 WorkBuddy / Qoder 账号管理、每日签到、成长奖励与夜间自动轮换。
 其中额度路由与共享额度采集由 [Magpie](https://github.com/yetone/magpie) 负责；AICC 提供轻量化菜单栏入口（打开主控制台 / 设置… / 退出），不启动代理，也不再自带旧版 Codex / DeepSeek 独立采集器。
 
-当前版本 **2.14.1 / macOS Build 28**，见 [Releases](https://github.com/easonwong2026-del/AICC/releases)。
+当前版本 **2.15.1 / macOS Build 30**，见 [Releases](https://github.com/easonwong2026-del/AICC/releases)。
 Widget 的 kind 标识、共享设置域与既有实例配置保持不变，升级后不用重新添加小组件。
 
 ## 显示什么
@@ -161,6 +161,6 @@ bash macos/build-dmg.sh
 `AICC_MAGPIE_URL` 只接受带端口的 loopback HTTP 地址，禁止代理、重定向、远程地址和 URL 凭据。
 没有 `AICC_CODEX_SOURCE` 之类的来源切换开关，AICC 永远只读 Magpie。
 
-PR CI 验证 Python、桥接安全边界、Swift 数据与配置、原生 Widget/设置界面、DMG、Android 单元测试与模拟器截图，
-以及 macOS 打包后的 Widget 沙箱与刷新路由。CI 候选包不代表已安装或正式发布。
+PR CI 按改动范围验证 Python、桥接安全边界、Swift 数据与配置、macOS App 与 Widget 沙箱、Android 单元测试与模拟器截图。
+完整 DMG 验收通过 Actions 手动触发，见 [CI 流水线](docs/CI.md)。CI 候选包不代表已安装或正式发布。
 保留原有用户数据目录及旧偏好，升级时只清理历史 AICC 安装器拥有的精确 LaunchAgent 身份。

@@ -23,7 +23,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "ci.yml")
 
-# 每个 job 被哪些"路径分类"驱动，与 ci.yml 里的 `if:` 一一对应。
+# 每个 job 被哪些分类驱动，与 ci.yml 里的 `if:` 一一对应。
+# macos-dmg 使用同样的分类，但仅在手动 dispatch 时可运行。
 JOB_AREAS = {
     "test": ["python"],
     "lint": ["python"],
