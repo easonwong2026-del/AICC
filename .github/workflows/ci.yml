@@ -82,6 +82,7 @@ jobs:
               - 'bridge_tls.py'
               - 'collectors/**'
               - 'tests/**'
+              - 'scripts/check-ci-artifacts.py'
               - 'scripts/smoke-test-bundled-server.sh'
             rust:
               - 'account-worker/**'
