@@ -12,9 +12,7 @@ private final class StubUpdateSession: UpdateURLSession, @unchecked Sendable {
     private var recordedRequests: [URLRequest] = []
 
     var requests: [URLRequest] {
-        lock.lock()
-        defer { lock.unlock() }
-        return recordedRequests
+        lock.withLock { recordedRequests }
     }
 
     init(result: Result<(Data, URLResponse), Error>) {
@@ -22,9 +20,7 @@ private final class StubUpdateSession: UpdateURLSession, @unchecked Sendable {
     }
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        lock.lock()
-        recordedRequests.append(request)
-        lock.unlock()
+        lock.withLock { recordedRequests.append(request) }
         return try result.get()
     }
 }
