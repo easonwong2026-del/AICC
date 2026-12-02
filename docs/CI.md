@@ -67,8 +67,12 @@ job 被 `if` 跳过时结论是 **skipped**，分支保护按通过处理，不�
 **9.6 min → 5.9 min（-38%）**。DMG 打包（`hdiutil create` + verify + 挂载校验）
 搬到 `macos-dmg`，条件：
 
-```
-github.event_name == 'workflow_dispatch' && needs.macos-build.result == 'success'
+```yaml
+if: >-
+  always()
+  && needs.changes.outputs.macos != 'false'
+  && needs.macos-build.result == 'success'
+  && github.event_name == 'workflow_dispatch'
 ```
 
 PR 和日常 `main` push 只走构建校验链路。改动 DMG 包装逻辑后，用 `workflow_dispatch` 的
