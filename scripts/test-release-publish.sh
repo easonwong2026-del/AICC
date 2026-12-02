@@ -29,14 +29,15 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/curl" <<'FAKE'
 #!/bin/bash
 # 极简 curl：只实现 release-publish.sh 用到的几种调用。
-out=""; fmt=""; method="GET"; url=""
+out=""; fmt=""; method="GET"; url=""; upload=""
 args=("$@"); i=0
 while (( i < ${#args[@]} )); do
   case "${args[$i]}" in
     -X) method="${args[$((i+1))]}"; i=$((i+2)); continue ;;
     -o) out="${args[$((i+1))]}"; i=$((i+2)); continue ;;
     -w) fmt="${args[$((i+1))]}"; i=$((i+2)); continue ;;
-    -H|--max-time|--data-binary) i=$((i+2)); continue ;;
+    --data-binary) upload="${args[$((i+1))]}"; i=$((i+2)); continue ;;
+    -H|--max-time) i=$((i+2)); continue ;;
     http*) url="${args[$i]}" ;;
   esac
   i=$((i+1))
@@ -70,7 +71,10 @@ case "$url" in
   *assets?name=*)
     name="${url##*name=}"
     if [[ "$name" == *.dmg ]]; then code="${FAKE_UPLOAD_DMG_STATUS:-201}"; else code="${FAKE_UPLOAD_SHA_STATUS:-201}"; fi
-    if [[ "$code" == 2* ]]; then printf '%s\n' "$name" >> "${FAKE_STATE}/assets"; fi
+    if [[ "$code" == 2* ]]; then
+      digest="$(shasum -a 256 "${upload#@}" | awk '{print $1}')"
+      printf '%s %s\n' "$name" "$digest" >> "${FAKE_STATE}/assets"
+    fi
     emit '{"id":1}' "$code" ;;
   */releases/900/assets)
     st="${FAKE_ASSETS_STATUS:-200}"
@@ -78,7 +82,7 @@ case "$url" in
     if [[ -n "${FAKE_ASSETS_BODY:-}" ]]; then emit "$FAKE_ASSETS_BODY" 200; exit 0; fi
     body="[]"
     if [[ -s "${FAKE_STATE}/assets" ]]; then
-      body="$(python3 -c 'import json,sys; print(json.dumps([{"name":n.strip()} for n in open(sys.argv[1]) if n.strip()]))' "${FAKE_STATE}/assets")"
+      body="$(python3 -c 'import json,sys; print(json.dumps([{"name":name,"digest":f"sha256:{digest}"} for name,digest in map(str.split, open(sys.argv[1]))]))' "${FAKE_STATE}/assets")"
     fi
     emit "$body" ;;
   */releases/900)
@@ -112,6 +116,7 @@ make_repo() {
   local name="$1" dir="$TMP/$1" remote="$TMP/$1-remote.git"
   mkdir -p "$dir/scripts" "$dir/docs/releases" "$dir/dist/mac/AICC.app/Contents" "$dir/updates"
   cp "$SRC_ROOT/scripts/release-publish.sh" "$dir/scripts/"
+  cp "$SRC_ROOT/scripts/validate-update-manifest.sh" "$dir/scripts/"
   # 发布脚本的符号硬门会调用它；fixture 里要有一份，否则连正常路径都过不去。
   cp "$SRC_ROOT/scripts/verify-symbols.sh" "$dir/scripts/"
   printf '9.9.9\n' > "$dir/VERSION"
@@ -120,6 +125,8 @@ make_repo() {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>CFBundleVersion</key><string>99</string></dict></plist>
 PLIST
+  mkdir -p "$dir/macos/MenuBarApp"
+  cp "$dir/dist/mac/AICC.app/Contents/Info.plist" "$dir/macos/MenuBarApp/"
   printf '# notes\n' > "$dir/docs/releases/9.9.9.md"
   head -c 2048 /dev/urandom > "$dir/dist/AICC-9.9.9.dmg"
 
@@ -270,13 +277,19 @@ check "no HTTP calls" "[[ ! -s \"$TMP/tagofremote.log\" ]]"
 
 # ---------------------------------------------------------------- case 10
 echo "case 10: happy path"
-DIR="$(make_repo happy)"; tag_head "$DIR"
+DIR="$(make_repo happy)"
+printf '# notes\n\n控制台修复与优化。\nIncludes a second line.\n\n## Details\n' > "$DIR/docs/releases/9.9.9.md"
+git -C "$DIR" commit -qam "add release summary"
+tag_head "$DIR"
 BEFORE_HEAD="$(head_of "$DIR")"
 fresh_state happy
 OUT="$(FAKE_LOG="$TMP/happy.log" AICC_RELEASE_TOKEN=dummy "$DIR/scripts/release-publish.sh" 2>&1)"; CODE=$?
 check "exit 0" "[[ $CODE -eq 0 ]]"
 check "uploads both assets" "[[ \$(grep -c 'assets?name=' \"$TMP/happy.log\") -eq 2 ]]"
 check "manifest updated" "python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d[\"version\"]==\"9.9.9\" and d[\"build\"]==\"99\" else 1)' '$DIR/updates/aicc-update.json'"
+check "manifest checksum matches the published checksum file" "python3 -c 'import json,pathlib,sys; root=pathlib.Path(sys.argv[1]); assert json.loads((root / \"updates/aicc-update.json\").read_text())[\"sha256\"] == (root / \"dist/AICC-9.9.9.dmg.sha256\").read_text().strip()' '$DIR'"
+check "manifest summary folds the opening paragraph into one line" "python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))[\"releaseSummary\"] == \"控制台修复与优化。 Includes a second line.\"' '$DIR/updates/aicc-update.json'"
+check "published manifest passes schema validation" "bash '$DIR/scripts/validate-update-manifest.sh' >/dev/null"
 check "one new commit" "[[ \"$(head_of "$DIR")\" != \"$BEFORE_HEAD\" ]]"
 check "pushed to origin main" "[[ \"$(git -C "$TMP/happy-remote.git" rev-parse main)\" == \"$(head_of "$DIR")\" ]]"
 
@@ -314,6 +327,35 @@ OUT="$(FAKE_LOG="$TMP/wrongsymbols.log" AICC_RELEASE_TOKEN=dummy "$DIR/scripts/r
 check "exits non-zero" "[[ $CODE -ne 0 ]]"
 check "says the symbols do not match" "grep -q '对不上' <<<'$OUT'"
 check "no uploads" "! grep -q 'assets?name=' \"$TMP/wrongsymbols.log\" 2>/dev/null"
+
+# ---------------------------------------------------------------- case 13
+echo "case 13: reuse an existing DMG with a different digest -> refuse to update manifest"
+DIR="$(make_repo staleasset)"; tag_head "$DIR"
+BEFORE_HEAD="$(head_of "$DIR")"; BEFORE_MANIFEST="$(manifest_of "$DIR")"
+fresh_state staleasset
+printf 'AICC-9.9.9.dmg %064d\n' 0 > "$FAKE_STATE/assets"
+OUT="$(FAKE_LOG="$TMP/staleasset.log" AICC_RELEASE_TOKEN=dummy "$DIR/scripts/release-publish.sh" 2>&1)"; CODE=$?
+check "exits non-zero" "[[ $CODE -ne 0 ]]"
+check "names the mismatched asset" "grep -q 'AICC-9.9.9.dmg does not match the local sha256' <<<'$OUT'"
+check "does not upload the checksum to the stale release" "! grep -q 'assets?name=' '$TMP/staleasset.log'"
+check "manifest untouched" "[[ \"$(manifest_of "$DIR")\" == \"$BEFORE_MANIFEST\" ]]"
+check "HEAD untouched" "[[ \"$(head_of "$DIR")\" == \"$BEFORE_HEAD\" ]]"
+
+# ---------------------------------------------------------------- case 14
+echo "case 14: heading-only notes omit the optional summary"
+DIR="$(make_repo nosummary)"; tag_head "$DIR"
+fresh_state nosummary
+OUT="$(AICC_RELEASE_TOKEN=dummy "$DIR/scripts/release-publish.sh" 2>&1)"; CODE=$?
+check "exit 0" "[[ $CODE -eq 0 ]]"
+check "summary absent" "python3 -c 'import json,sys; assert \"releaseSummary\" not in json.load(open(sys.argv[1]))' '$DIR/updates/aicc-update.json'"
+
+# ---------------------------------------------------------------- case 15
+echo "case 15: missing DMG points to the correct build script"
+DIR="$(make_repo nodmg)"
+rm -f "$DIR/dist/AICC-9.9.9.dmg"
+OUT="$("$DIR/scripts/release-publish.sh" --dry-run 2>&1)"; CODE=$?
+check "exits non-zero" "[[ $CODE -ne 0 ]]"
+check "names build-dmg.sh" "grep -q 'run: bash macos/build-dmg.sh' <<<'$OUT'"
 
 # ---------------------------------------------------------------- summary
 echo

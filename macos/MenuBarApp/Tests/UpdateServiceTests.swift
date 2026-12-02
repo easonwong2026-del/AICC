@@ -231,6 +231,8 @@ final class UpdateServiceTests: XCTestCase {
         }
         XCTAssertEqual(info.version, "2.5.1")
         XCTAssertEqual(info.formattedPublishedDate, "2026-08-03")
+        XCTAssertNil(info.sha256)
+        XCTAssertNil(info.releaseSummary)
         XCTAssertEqual(session.requests.count, 1)
         XCTAssertEqual(session.requests.first?.httpMethod, "GET")
         XCTAssertEqual(session.requests.first?.value(forHTTPHeaderField: "Accept"), "application/json")
@@ -239,14 +241,16 @@ final class UpdateServiceTests: XCTestCase {
     }
 
     func testForwardCompatibleManifestIgnoresUnknownFieldsAndParsesOptionalMetadata() async throws {
+        let sha256 = "ffddc02cdba58a87b798b17400600281d77f341152a9c0af9621e613d90bd3b4"
+        let summary = "控制台交互修复与 Magpie 借用授权 401 兜底优化版本（合并 PR #132）。存储结构、RPC 协议与授权优先级均未改动。"
         let data = try JSONSerialization.data(withJSONObject: [
-            "version": "2.6.0",
+            "version": "2.15.1",
             "build": "30",
             "minimumSystemVersion": "14.0",
-            "downloadURL": "https://github.com/easonwong2026-del/AICC/releases/download/v2.6.0/AICC-2.6.0.dmg",
-            "releaseNotesURL": "https://github.com/easonwong2026-del/AICC/releases/tag/v2.6.0",
-            "sha256": String(repeating: "a", count: 64),
-            "releaseSummary": "修复内存泄漏并新增应用内更新检查",
+            "downloadURL": "https://github.com/easonwong2026-del/AICC/releases/download/v2.15.1/AICC-2.15.1.dmg",
+            "releaseNotesURL": "https://github.com/easonwong2026-del/AICC/releases/tag/v2.15.1",
+            "sha256": sha256,
+            "releaseSummary": summary,
             "edSignature": "future-signature-field",
             "rolloutPercent": 100
         ])
@@ -265,9 +269,9 @@ final class UpdateServiceTests: XCTestCase {
         guard case .updateAvailable(let info) = state else {
             return XCTFail("Expected forward-compatible update, got \(state)")
         }
-        XCTAssertEqual(info.version, "2.6.0")
-        XCTAssertEqual(info.sha256, String(repeating: "a", count: 64))
-        XCTAssertEqual(info.releaseSummary, "修复内存泄漏并新增应用内更新检查")
+        XCTAssertEqual(info.version, "2.15.1")
+        XCTAssertEqual(info.sha256, sha256)
+        XCTAssertEqual(info.releaseSummary, summary)
     }
 
     func testSameVersionHigherBuildReportsUpdateAvailable() async throws {

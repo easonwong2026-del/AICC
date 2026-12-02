@@ -121,6 +121,13 @@ if sha256 is not None:
     if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha256.strip()):
         fail(f"manifest.sha256 must be a 64-char hex digest when present, got {sha256!r}")
 
+summary = data.get("releaseSummary")
+if summary is not None:
+    if not isinstance(summary, str) or not 1 <= len(summary) <= 160:
+        fail("manifest.releaseSummary must be a string of 1–160 characters when present")
+    if summary != summary.strip() or len(summary.splitlines()) != 1:
+        fail("manifest.releaseSummary must be a single line without leading or trailing whitespace")
+
 print(
     f"OK: updates/aicc-update.json valid (v{version}, build {build or '—'}, "
     f"min macOS {min_sys or '—'}, repo VERSION {repo_version})."

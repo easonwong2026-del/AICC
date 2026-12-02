@@ -130,16 +130,17 @@ UUID 必然不同；即使同一 job，也只是"那个 job 的产物"。用户�
 1. **`--dry-run` 不要求 Tag 存在。** 它的用途就是"打 Tag 之前先看计划"，
    现在只在实跑时强制本地与 `origin` 都有 Tag。
 2. **上传失败立刻中止。** DMG 或 `.sha256` 的 HTTP 码不是 2xx 就直接 `die`，
-   不碰 `updates/aicc-update.json`、不提交、不推送；上传完还会回查两个资产确实挂在
-   release 上，再动清单。
+   不碰 `updates/aicc-update.json`、不提交、不推送。脚本在复用已有资产前和上传后核对
+   GitHub 返回的 SHA-256，两项资产都与本机产物一致后才更新清单。
 3. **查询失败不许当成"不存在"**：Release 查询只有明确 404 才允许创建；资产列表查询必须
    200 且是合法 JSON。401/403/429/5xx/超时/坏 JSON 一律停下。
 4. **Tag 必须指向正确提交**：本地 `vX.Y.Z` 解析出的 commit 必须等于 `HEAD`，`origin` 上的同一个
    Tag 也必须指向同一 commit。只"存在"不够。
-5. **Mock 测试**：`bash scripts/test-release-publish.sh` 用假 `curl` + 本地 bare 仓库跑十种场景
-   （dry-run 无 Tag、DMG/sha256 上传失败、实跑无 Tag、Release 查询 500 / 坏 JSON、
-   资产列表 500、本地/远端 Tag 指向别处、正常路径；共 41 条断言），
-   断言失败时没有任何副作用。CI 的 `swift-test` job 会跑它。
+5. **更新清单**：`sha256` 来自随 DMG 发布的 `.sha256` 文件。发布说明可在标题后写一段
+   简短纯文本作为 `releaseSummary`，脚本将该段折成单行并限制在 160 个字符。
+   旧清单允许省略这两个字段。
+6. **Mock 测试**：`bash scripts/test-release-publish.sh` 用假 `curl` 和本地 bare 仓库覆盖
+   查询、上传、Tag、摘要、资产校验和推送。CI 的 `swift-test` job 会跑它。
 
 ## 3. 排障
 
