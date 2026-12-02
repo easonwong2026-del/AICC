@@ -46,7 +46,7 @@ pub(super) async fn dispatch(app: &Arc<App>, method: &str, params: &Value) -> Rp
         //
         // Keys never leave the worker: these three answer with the pin, the
         // expiry and the SAN list, and the private key stays in a 0600 file
-        // the Python bridge reads directly.
+        // the Rust bridge reads directly.
         "tls.identity" => {
             let store =
                 crate::tls_certs::TlsStore::new(crate::tls_certs::TlsStore::default_directory());

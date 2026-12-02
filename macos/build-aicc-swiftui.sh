@@ -2,8 +2,6 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SERVER_ROOT="${SERVER_ROOT:-$ROOT}"
-BUNDLE_SERVER="${BUNDLE_SERVER:-0}"
 VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 
 # === 签名身份 ===
@@ -74,10 +72,6 @@ if [[ "$SIGNING_IDENTITY" != "-" ]] && ! security find-identity -v -p codesignin
   echo "      codesign 仍然可用；这只影响需要 trust 的工具链自检。"
 fi
 
-# Required server directories for BUNDLE_SERVER=1
-REQUIRED_SERVER_DIRS=("collectors")
-REQUIRED_SERVER_FILES=("collectors/magpie.py")
-
 APP_NAME="AICC"
 APP_DIR="$ROOT/dist/mac/$APP_NAME.app"
 CONTENTS="$APP_DIR/Contents"
@@ -105,34 +99,6 @@ plutil -insert CFBundleShortVersionString -string "$VERSION" "$CONTENTS/Info.pli
 # Copy localized resources
 if [ -d "$ROOT/macos/MenuBarApp/Resources" ]; then
   cp -R "$ROOT/macos/MenuBarApp/Resources/." "$RESOURCES_DIR/"
-fi
-
-# Bundle server if requested
-if [[ "$BUNDLE_SERVER" == "1" ]]; then
-  BUNDLED_SERVER_DIR="$RESOURCES_DIR/Server"
-  # Validate required server directories exist
-  for dir in "${REQUIRED_SERVER_DIRS[@]}"; do
-    if [ ! -d "$ROOT/$dir" ]; then
-      echo "ERROR: Required server directory not found: $ROOT/$dir" >&2
-      exit 1
-    fi
-  done
-  for file in "${REQUIRED_SERVER_FILES[@]}"; do
-    if [ ! -f "$ROOT/$file" ]; then
-      echo "ERROR: Required bundled server file not found: $ROOT/$file" >&2
-      exit 1
-    fi
-  done
-
-  mkdir -p "$BUNDLED_SERVER_DIR"
-  cp "$ROOT/server.py" "$ROOT/bridge_tls.py" "$ROOT/VERSION" "$BUNDLED_SERVER_DIR/"
-  cp -R "$ROOT/collectors" "$BUNDLED_SERVER_DIR/"
-  # CI syntax/tests may leave bytecode; distribute source only.
-  find "$BUNDLED_SERVER_DIR" -type d -name __pycache__ -prune -exec rm -rf {} +
-  find "$BUNDLED_SERVER_DIR" -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
-  printf '%s\n' "@resources/Server" > "$RESOURCES_DIR/ServerRoot.txt"
-else
-  printf '%s\n' "$SERVER_ROOT" > "$RESOURCES_DIR/ServerRoot.txt"
 fi
 
 # Generate app icon
@@ -267,30 +233,29 @@ HELPER_BIN="$HELPERS_DIR/$HELPER_NAME"
 HELPER_BUILT=0
 SKIP_RUST_HELPER="${SKIP_RUST_HELPER:-0}"
 
-if [[ "$SKIP_RUST_HELPER" == "1" ]]; then
-  echo "SKIP_RUST_HELPER=1 → 跳过 Rust 助手，本次产物不含账号中心助手（不可用于发布）"
-else
-  CARGO_BIN="${CARGO_BIN:-}"
-  if [[ -z "$CARGO_BIN" ]]; then
-    if command -v cargo >/dev/null 2>&1; then
-      CARGO_BIN="$(command -v cargo)"
-    elif [[ -x "$HOME/.cargo/bin/cargo" ]]; then
-      CARGO_BIN="$HOME/.cargo/bin/cargo"
-    fi
-  fi
-  if [[ -z "$CARGO_BIN" ]]; then
-    echo "ERROR: 缺少 cargo，无法构建 ${HELPER_NAME}。" >&2
-    echo "       安装 Rust（brew install rust）后重试；仅调 Swift 界面时可设 SKIP_RUST_HELPER=1。" >&2
+CARGO_BIN="${CARGO_BIN:-}"
+if [[ -z "$CARGO_BIN" ]]; then
+  if command -v cargo >/dev/null 2>&1; then
+    CARGO_BIN="$(command -v cargo)"
+  elif [[ -x "$HOME/.cargo/bin/cargo" ]]; then
+    CARGO_BIN="$HOME/.cargo/bin/cargo"
+  else
+    echo "ERROR: 缺少 cargo，无法构建 aicc-bridge。" >&2
     exit 1
   fi
+fi
+
+if [[ "$SKIP_RUST_HELPER" == "1" ]]; then
+  echo "SKIP_RUST_HELPER=1 → 跳过账号中心助手（不可用于发布）"
+else
   if [[ ! -f "$ROOT/account-worker/Cargo.toml" ]]; then
     echo "ERROR: 找不到 account-worker/Cargo.toml" >&2
     exit 1
   fi
   mkdir -p "$HELPERS_DIR"
   # --locked：Cargo.lock 必须被提交，避免 CI 上悄悄升级依赖。
-  "$CARGO_BIN" build --release --locked \
-    --manifest-path "$ROOT/account-worker/Cargo.toml"
+  CARGO_TARGET_DIR="$ROOT/account-worker/target" MACOSX_DEPLOYMENT_TARGET=14.0 \
+    "$CARGO_BIN" build --release --locked --manifest-path "$ROOT/account-worker/Cargo.toml"
   cp "$ROOT/account-worker/target/release/${HELPER_NAME}" "$HELPER_BIN"
   chmod 755 "$HELPER_BIN"
   # 沙箱拷贝可能留下扩展属性，会让后面的签名校验失败。
@@ -299,46 +264,24 @@ else
   echo "Helper: $HELPER_BIN"
 fi
 
-# === 内置 Python 运行时（PR-B）===
-# 桥接不再借用宿主 python3：系统自带的 3.9 + LibreSSL 根本做不到 TLS 1.3。
-# 运行时放 Contents/Resources/Python：实测放进 Contents/Frameworks 时，
-# codesign 会把 lib/python3.14 当成一个嵌套 bundle 去验，直接拒绝封签
-# （"bundle format unrecognized ... In subcomponent: lib/python3.14"）。
-# Resources 下不会走进嵌套代码校验，两个 Mach-O 单独签名后 App 封签正常，
-# `codesign --verify --deep --strict` 通过。
-# 打包前仍由 scripts/validate-python-runtime.sh 再验一次：版本、OpenSSL、
-# 依赖路径、可重定位、真实握手。
-PY_RUNTIME_SRC="$ROOT/dist/python-runtime/python"
-PY_RUNTIME_DST="$RESOURCES_DIR/Python"
-PY_RUNTIME_BUNDLED=0
-if [[ -d "$PY_RUNTIME_SRC" ]]; then
-  mkdir -p "$CONTENTS/Frameworks"
-  rm -rf "$PY_RUNTIME_DST"
-  ditto "$PY_RUNTIME_SRC" "$PY_RUNTIME_DST"
-  chmod +x "$PY_RUNTIME_DST/bin/python3"
-  bash "$ROOT/scripts/validate-python-runtime.sh" "$PY_RUNTIME_DST"
-  PY_RUNTIME_BUNDLED=1
-  echo "Python runtime: $PY_RUNTIME_DST"
-elif [[ "$BUNDLE_SERVER" == "1" ]]; then
-  # A packaging build without the runtime would produce an App that either
-  # borrows the host's python3 (3.9 + LibreSSL, no TLS 1.3) or refuses to start.
-  # Failing here is the only honest outcome: the runtime is a product
-  # requirement, not an optional extra.
-  echo "ERROR: BUNDLE_SERVER=1 requires the bundled Python runtime at $PY_RUNTIME_SRC" >&2
-  echo "       run: bash scripts/fetch-python-runtime.sh" >&2
-  exit 1
-else
-  echo "WARNING: no prepared runtime at $PY_RUNTIME_SRC — this is a development build." >&2
-  echo "         The App will only start it with AICC_DEV=1 and a host python3." >&2
-fi
-
-echo "=== Symbols and strip (PR-B2) ==="
-# 发布二进制不带调试符号，但符号必须留下来，否则线上崩溃无法符号化。
-#
-# 顺序是硬约束：dsymutil → strip → codesign。反过来（先签名再 strip）会让
-# 签名失效，内核直接拒绝执行——PR-A 里实测过：strip 后未重签的 python3.14
-# 静默退出、退出码 1 且没有任何输出。
+echo "=== Building aicc-bridge (Rust helper) ==="
+BRIDGE_BIN="$HELPERS_DIR/aicc-bridge"
 AICC_STRIP="${AICC_STRIP:-1}"
+# Cargo release defaults to stripping. Preserve line tables in a private build
+# directory so the packaged Mach-O and its dSYM have the same UUID.
+BRIDGE_BUILD="$ROOT/dist/bridge-build/release"
+install -d -m 700 "$ROOT/dist/bridge-build"
+CARGO_TARGET_DIR="$ROOT/dist/bridge-build" CARGO_PROFILE_RELEASE_STRIP=none \
+  CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed \
+  MACOSX_DEPLOYMENT_TARGET=14.0 \
+  "$CARGO_BIN" build --release --locked --manifest-path "$ROOT/bridge/Cargo.toml"
+mkdir -p "$HELPERS_DIR"
+cp "$BRIDGE_BUILD/aicc-bridge" "$BRIDGE_BIN"
+chmod 755 "$BRIDGE_BIN"
+xattr -c "$BRIDGE_BIN" 2>/dev/null || true
+
+echo "=== Symbols and strip ==="
+# Archive line tables and the original before stripping, then sign the output.
 SYMBOLS_DIR="$ROOT/dist/symbols/$VERSION-$BUILD_VERSION"
 MANIFEST="$SYMBOLS_DIR/manifest.txt"
 
@@ -347,7 +290,7 @@ MANIFEST="$SYMBOLS_DIR/manifest.txt"
 rm -rf "$SYMBOLS_DIR"
 
 if [[ "$AICC_STRIP" == "1" ]]; then
-  mkdir -p "$SYMBOLS_DIR"
+  install -d -m 700 "$ROOT/dist/symbols" "$SYMBOLS_DIR"
   {
     echo "format=1"
     echo "version=$VERSION"
@@ -362,7 +305,7 @@ else
 fi
 
 archive_and_strip() {
-  local binary="$1" name="$2"
+  local binary="$1" name="$2" packed_dsym="${3:-}"
   [[ -f "$binary" ]] || { echo "ERROR: 找不到 $binary" >&2; exit 1; }
 
   if [[ "$AICC_STRIP" != "1" ]]; then
@@ -373,7 +316,11 @@ archive_and_strip() {
   # 1) 未裁剪的原件：即使 dSYM 丢了，也能用 `atos -o` 还原函数名。
   cp "$binary" "$SYMBOLS_DIR/$name.unstripped"
   # 2) dSYM：必须与二进制同 UUID，否则符号化对不上。
-  xcrun dsymutil "$binary" -o "$SYMBOLS_DIR/$name.dSYM" >/dev/null
+  if [[ -n "$packed_dsym" ]]; then
+    cp -RL "$packed_dsym" "$SYMBOLS_DIR/$name.dSYM"
+  else
+    xcrun dsymutil "$binary" -o "$SYMBOLS_DIR/$name.dSYM" >/dev/null
+  fi
 
   local bin_uuid dsym_uuid line_rows
   bin_uuid="$(dwarfdump --uuid "$binary" 2>/dev/null | awk '{print $2}')"
@@ -408,6 +355,7 @@ archive_and_strip() {
 
 archive_and_strip "$MACOS_DIR/$APP_NAME" "AICC"
 archive_and_strip "$WIDGET_MACOS_DIR/AICCWidget" "AICCWidget"
+archive_and_strip "$BRIDGE_BIN" "aicc-bridge" "$BRIDGE_BUILD/aicc-bridge.dSYM"
 if [[ "$AICC_STRIP" == "1" ]]; then
   echo "  符号归档：${SYMBOLS_DIR}（不进 App，不进 DMG，含 manifest.txt）"
 fi
@@ -418,17 +366,9 @@ if [[ "$HELPER_BUILT" == "1" ]]; then
   codesign "${SIGN_ARGS[@]}" "$HELPER_BIN"
   codesign --verify --strict "$HELPER_BIN"
 fi
-# 运行时里只剩两个 Mach-O，但顺序仍然是先内层后外层：
-# 每个 .so/.dylib → 解释器 → 目录，最后才由 App 把整棵树封进去。
-if [[ "$PY_RUNTIME_BUNDLED" == "1" ]]; then
-  while IFS= read -r -d '' binary; do
-    codesign "${SIGN_ARGS[@]}" "$binary"
-  done < <(find "$PY_RUNTIME_DST" -type f \( -name "*.so" -o -name "*.dylib" \) -print0)
-  for executable in "$PY_RUNTIME_DST"/bin/python3.14 "$PY_RUNTIME_DST"/bin/python3; do
-    [[ -f "$executable" ]] && codesign "${SIGN_ARGS[@]}" "$executable"
-  done
-  codesign --verify --strict "$PY_RUNTIME_DST/bin/python3"
-fi
+codesign "${SIGN_ARGS[@]}" "$BRIDGE_BIN"
+codesign --verify --strict "$BRIDGE_BIN"
+"$BRIDGE_BIN" --self-test
 codesign "${SIGN_ARGS[@]}" --entitlements "$WIDGET_ENTITLEMENTS" "$WIDGET_APP_DIR"
 codesign --verify --strict "$WIDGET_APP_DIR"
 
@@ -442,7 +382,7 @@ codesign --verify --deep --strict "$APP_DIR"
 # === 符号清单（必须在签名之后）===
 # UUID 定身份，sha256 定内容；两者都取**已签名**的二进制，才对得上用户装到的那份。
 if [[ "$AICC_STRIP" == "1" && -f "$MANIFEST" ]]; then
-  for pair in "AICC:$MACOS_DIR/$APP_NAME" "AICCWidget:$WIDGET_MACOS_DIR/AICCWidget"; do
+  for pair in "AICC:$MACOS_DIR/$APP_NAME" "AICCWidget:$WIDGET_MACOS_DIR/AICCWidget" "aicc-bridge:$BRIDGE_BIN"; do
     sym_name="${pair%%:*}"
     sym_path="${pair#*:}"
     sym_uuid="$(dwarfdump --uuid "$sym_path" 2>/dev/null | awk 'NR == 1 { print $2 }')"

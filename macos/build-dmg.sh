@@ -13,7 +13,7 @@ TEMP_DMG="$ROOT/dist/$DMG_NAME.tmp.dmg"
 
 # 透传签名策略：调用方给了 AICC_ALLOW_ADHOC / AICC_SIGNING_IDENTITY 就照做，
 # 否则由 build-aicc-swiftui.sh 决定（默认要求本机固定证书）。
-BUNDLE_SERVER=1 "$ROOT/macos/build-aicc-swiftui.sh" >/dev/null
+"$ROOT/macos/build-aicc-swiftui.sh" >/dev/null
 
 rm -rf "$STAGING_DIR" "$TEMP_DMG" "$DMG_PATH"
 mkdir -p "$STAGING_DIR" "$RELEASE_DIR"
@@ -65,7 +65,7 @@ AICC ${VERSION}（Build ${BUILD_VERSION}）安装说明
    步骤：
    a) 退出 AICC（菜单栏 → 退出 AICC），确认没有残留：
          pgrep -fl "AICC.app/Contents"
-      列表为空再进行下一步 —— 数据库还在被 worker 或内置 Python 写的时候
+      列表为空再进行下一步 —— 数据库还在被账号助手写入时
       覆盖文件会得到损坏的库。
 
    b) 用备份还原 App 和数据库（路径换成你的实际备份）：

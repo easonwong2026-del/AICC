@@ -69,3 +69,16 @@ class CheckCIArtifactsTests(unittest.TestCase):
         """)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(".dSYM", result.stderr)
+
+    def test_private_bridge_build_and_full_dist_are_rejected(self):
+        for path in ("dist/bridge-build/release", "dist", "'dist/**'", "|\n                                ./dist/*"):
+            with self.subTest(path=path):
+                result = self.run_checker(f"""
+                    jobs:
+                      build:
+                        steps:
+                          - uses: actions/upload-artifact@v4
+                            with:
+                              path: {path}
+                """)
+                self.assertEqual(result.returncode, 1, result.stdout)

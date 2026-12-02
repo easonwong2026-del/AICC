@@ -149,10 +149,12 @@ PLIST
   # 假 App 二进制 + 假符号归档：release-publish.sh 现在会强制校验符号与包的一致性。
   local macos="$dir/dist/mac/AICC.app/Contents/MacOS"
   local widget="$dir/dist/mac/AICC.app/Contents/PlugIns/AICCWidget.appex/Contents/MacOS"
+  local helpers="$dir/dist/mac/AICC.app/Contents/Helpers"
   local symbols="$dir/dist/symbols/9.9.9-99"
-  mkdir -p "$macos" "$widget" "$symbols/AICC.dSYM" "$symbols/AICCWidget.dSYM"
+  mkdir -p "$macos" "$widget" "$helpers" "$symbols/AICC.dSYM" "$symbols/AICCWidget.dSYM" "$symbols/aicc-bridge.dSYM"
   printf 'fake-host-binary' > "$macos/AICC"
   printf 'fake-widget-binary' > "$widget/AICCWidget"
+  printf 'fake-bridge-binary' > "$helpers/aicc-bridge"
   {
     echo "format=1"
     echo "version=9.9.9"
@@ -161,6 +163,8 @@ PLIST
       "11111111-1111-1111-1111-111111111111" "$(shasum -a 256 "$macos/AICC" | awk '{ print $1 }')"
     printf 'binary AICCWidget %s %s %s\n' "Contents/PlugIns/AICCWidget.appex/Contents/MacOS/AICCWidget" \
       "11111111-1111-1111-1111-111111111111" "$(shasum -a 256 "$widget/AICCWidget" | awk '{ print $1 }')"
+    printf 'binary aicc-bridge %s %s %s\n' "Contents/Helpers/aicc-bridge" \
+      "11111111-1111-1111-1111-111111111111" "$(shasum -a 256 "$helpers/aicc-bridge" | awk '{ print $1 }')"
     printf 'dmg_sha256 %s\n' "$(shasum -a 256 "$dir/dist/AICC-9.9.9.dmg" | awk '{ print $1 }')"
   } > "$symbols/manifest.txt"
   printf '{"version":"0.0.0","build":"0","minimumSystemVersion":"13.6"}\n' > "$dir/updates/aicc-update.json"

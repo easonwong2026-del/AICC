@@ -30,8 +30,8 @@ JOB_AREAS = {
     "lint": ["python"],
     "rust": ["rust"],
     "swift-test": ["swift"],
-    "macos-build": ["swift", "python"],
-    "macos-dmg": ["swift", "python"],
+    "macos-build": ["swift", "rust"],
+    "macos-dmg": ["swift", "rust"],
     "android": ["android"],
     "android-visual": ["android"],
 }
@@ -40,8 +40,7 @@ JOB_AREAS = {
 EXECUTABLE = re.compile(
     r"(scripts/[A-Za-z0-9._-]+\.(?:sh|py)"
     r"|macos/[A-Za-z0-9._-]+\.sh"
-    r"|(?:server|bridge_tls)\.py"
-    r"|collectors/[A-Za-z0-9_.-]+\.py"
+    r"|(?:account-worker|bridge)/Cargo\.toml"
     r"|tests/[A-Za-z0-9_./-]+\.py)"
 )
 
@@ -152,7 +151,7 @@ def coverage_problems(workflow_text: str, filters: dict[str, list[str]]) -> list
     """不变量：被某个 job 执行的每个文件，至少要能触发"其中一个真正执行它的 job"。
 
     注意是"至少一个"而不是"每一个"：同一个文件可能被多个 job 顺带用到
-    （例如 server.py 既被 bundled-server smoke 用到、也被 python 单测用到），
+    （例如桥接冒烟脚本分别验 Rust 调试二进制与签名 App），
     改它只需要跑其中一个真正会执行它的 job 即可，不必把所有 job 全拉起来。
     """
     jobs = yaml_jobs(workflow_text)
@@ -181,8 +180,9 @@ SCENARIOS = {
     "Rust-only": ["account-worker/src/credentials/store.rs"],
     "Swift-only": ["macos/MenuBarApp/Sources/AICCCore/GrowthCenter.swift"],
     "Android-only": ["android/poke-dashboard/app/src/main/java/MainActivity.kt"],
-    "Python-only": ["collectors/magpie.py", "tests/test_bridge_tls.py"],
-    "Python runtime 校验脚本": ["scripts/validate-python-runtime.sh"],
+    "Python-only": ["tests/test_check_ci_artifacts.py"],
+    "Bridge-only": ["bridge/src/tls.rs"],
+    "Shared quota fixture": ["tests/fixtures/magpie_quotas.json"],
     "Docs-only": ["docs/CI.md", "README.md"],
     "Rust+Swift": ["account-worker/src/lib.rs", "macos/build-aicc-swiftui.sh"],
     "CI 自身": [".github/workflows/ci.yml"],
@@ -197,7 +197,7 @@ def classify(files: list[str], filters: dict[str, list[str]]) -> dict[str, bool]
         "swift": hit.get("swift", False),
         "android": hit.get("android", False),
     }
-    jobs["macos"] = jobs["python"] or jobs["swift"]
+    jobs["macos"] = jobs["rust"] or jobs["swift"]
     if hit.get("workflow"):
         # 与 ci.yml 一致：改了 CI 自身就全量
         jobs = {k: True for k in ("python", "rust", "swift", "android", "macos")}

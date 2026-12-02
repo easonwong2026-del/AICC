@@ -259,7 +259,7 @@ enum SettingsVisualScenes {
         var runtimeMissing = SettingsVisualState.healthy
         runtimeMissing.bridgeEnabled = true
         runtimeMissing.serverRunning = false
-        runtimeMissing.runtimeError = "内置 Python 运行时缺失：App 包不完整，请重新安装。"
+        runtimeMissing.runtimeError = "内置桥接程序缺失：App 包不完整，请重新安装。"
         scenes.append(Scene(name: "settings-bridge-runtime-missing-760x620-light", category: .connection,
                             size: regular, scheme: .light, state: runtimeMissing))
 

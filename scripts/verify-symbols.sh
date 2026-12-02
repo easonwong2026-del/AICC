@@ -71,9 +71,18 @@ sha_of() {
 }
 
 checked=0
+seen=" "
 while read -r tag name relpath want_uuid want_sha; do
   [[ "$tag" == "binary" ]] || continue
-  [[ -n "$relpath" ]] || fail "manifest 行不完整：$tag $name"
+  case "$name" in
+    AICC) expected_path="Contents/MacOS/AICC" ;;
+    AICCWidget) expected_path="Contents/PlugIns/AICCWidget.appex/Contents/MacOS/AICCWidget" ;;
+    aicc-bridge) expected_path="Contents/Helpers/aicc-bridge" ;;
+    *) fail "manifest 二进制名称不受支持：$name" ;;
+  esac
+  [[ "$relpath" == "$expected_path" ]] || fail "manifest 路径错误：$name"
+  [[ "$seen" != *" $name "* ]] || fail "manifest 重复记录：$name"
+  seen="$seen$name "
 
   binary="$APP/$relpath"
   [[ -f "$binary" ]] || fail "${name}：App 内找不到 $relpath"
@@ -101,7 +110,9 @@ while read -r tag name relpath want_uuid want_sha; do
   checked=$(( checked + 1 ))
 done < "$MANIFEST"
 
-[[ "$checked" -gt 0 ]] || fail "manifest 里没有 binary 记录，什么都没验"
+for required in AICC AICCWidget aicc-bridge; do
+  [[ "$seen" == *" $required "* ]] || fail "manifest 缺少 $required 记录"
+done
 
 if [[ -n "$DMG" ]]; then
   [[ -f "$DMG" ]] || fail "没有这个 DMG：$DMG"

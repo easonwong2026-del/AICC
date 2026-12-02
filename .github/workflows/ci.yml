@@ -78,17 +78,18 @@ jobs:
             workflow:
               - '.github/workflows/**'
             python:
-              - 'server.py'
-              - 'bridge_tls.py'
-              - 'collectors/**'
               - 'tests/**'
               - 'scripts/check-ci-artifacts.py'
-              - 'scripts/smoke-test-bundled-server.sh'
             rust:
               - 'account-worker/**'
+              - 'bridge/**'
+              - 'tests/fixtures/magpie*.json'
+              - 'VERSION'
+              - 'scripts/smoke-test-bundled-server.sh'
               - 'scripts/smoke-test-account-worker.sh'
             swift:
               - 'macos/**'
+              - 'tests/fixtures/magpie*.json'
               - 'VERSION'
               - 'updates/**'
               - 'scripts/validate-update-manifest.sh'
@@ -103,12 +104,6 @@ jobs:
               - 'scripts/build-widget-preview.sh'
               - 'scripts/validate-widget-bundle.sh'
               - 'scripts/validate-version.sh'
-              - 'scripts/fetch-python-runtime.sh'
-              # 这两个把"校验脚本"本身也挂在触发路径上：它们只被 macOS 侧调用
-              # （validate-python-runtime 由 fetch-python-runtime / build-aicc-swiftui 调，
-              # validate-account-worker-bundle 只在打包产物上跑），
-              # 只改它们而跳过 macOS 构建，就等于改了闸门却从不通电。
-              - 'scripts/validate-python-runtime.sh'
               - 'scripts/validate-account-worker-bundle.sh'
               # 发布脚本只被 macOS 侧执行（要 plutil / shasum），改动必须跑到它的 Mock 测试。
               - 'scripts/release-publish.sh'
@@ -117,11 +112,8 @@ jobs:
               # 另两个只被人工运行，但改它们同样要在真实的 macOS 构建上过一遍
               # `bash -n` 与打包校验，否则等于改了尺子却没用它量过。
               - 'scripts/audit-bundle.sh'
-              - 'scripts/audit-python-imports.sh'
               - 'scripts/measure-resources.sh'
               - 'scripts/test-measure-resources.sh'
-              - 'scripts/test-audit-python-imports.sh'
-              - 'scripts/canary_loopback_port.py'
               - 'scripts/verify-symbols.sh'
               - 'scripts/check-shell-var-braces.py'
               - 'scripts/check-ci-artifacts.py'
@@ -177,9 +169,9 @@ jobs:
               exit 1 ;;
           esac
 
-          # macOS 打包会嵌入 server.py / collectors，所以 Python 侧改动也要过一遍构建校验。
+          # macOS 产物包含 App、Widget 和两个 Rust helper。
           macos=false
-          if [[ "$python" == "true" || "$swift" == "true" ]]; then
+          if [[ "$rust" == "true" || "$swift" == "true" ]]; then
             macos=true
           fi
 
@@ -195,7 +187,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------------------
-  # Python：collector / bridge / TLS 单测与语法检查
+  # Python：CI 工具单测
   # ---------------------------------------------------------------------------
   test:
     name: test
@@ -210,11 +202,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ env.CI_PYTHON_VERSION }}
-
-      - name: Check Python syntax
-        run: |
-          python -m py_compile collectors/magpie.py
-          python -m py_compile server.py
 
       - name: Run tests
         run: python -m unittest discover -s tests -v
@@ -237,7 +224,7 @@ jobs:
         run: pip install flake8
 
       - name: Lint Python
-        run: flake8 --max-line-length=140 --exclude=__pycache__,.git,dist,android,web .
+        run: flake8 --max-line-length=140 --exclude=__pycache__,.git,dist,android,outputs,web .
 
   # ---------------------------------------------------------------------------
   # Rust：格式 + 全量单测/集成测试 + smoke，不做任何裁剪
@@ -259,19 +246,36 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: account-worker
+          workspaces: |
+            account-worker
+            bridge
 
       - name: Check formatting
-        run: cargo fmt --manifest-path account-worker/Cargo.toml --all -- --check
+        run: |
+          cargo fmt --manifest-path account-worker/Cargo.toml --all -- --check
+          cargo fmt --manifest-path bridge/Cargo.toml --all -- --check
 
       - name: Type check (lib, bin and tests)
-        run: cargo check --manifest-path account-worker/Cargo.toml --all-targets --locked
+        run: |
+          cargo check --manifest-path account-worker/Cargo.toml --all-targets --locked
+          cargo check --manifest-path bridge/Cargo.toml --all-targets --locked
 
       - name: Run unit and integration tests
-        run: cargo test --manifest-path account-worker/Cargo.toml --locked
+        run: |
+          cargo test --manifest-path account-worker/Cargo.toml --locked
+          cargo test --manifest-path bridge/Cargo.toml --locked
 
       - name: Account worker smoke (self-test + JSON-RPC + WB_SWITCH_HOME isolation)
         run: bash scripts/smoke-test-account-worker.sh account-worker/target/debug/aicc-account-worker
+
+      - name: Smoke test and check real worker and bridge interoperability
+        env:
+          AICC_CONTRACT_STANDARD_PORTS: "1"
+        run: |
+          cargo build --manifest-path account-worker/Cargo.toml --locked
+          cargo build --manifest-path bridge/Cargo.toml --locked
+          bash scripts/smoke-test-bundled-server.sh bridge/target/debug/aicc-bridge
+          cargo test --manifest-path bridge/Cargo.toml --locked --test contract -- --ignored --nocapture
 
   # ---------------------------------------------------------------------------
   # Swift：Widget / 看板 / 控制台 离屏渲染与核心库测试
@@ -353,25 +357,15 @@ jobs:
         with:
           python-version: ${{ env.CI_PYTHON_VERSION }}
 
-      - name: Cache the bundled Python download
-        uses: actions/cache@v4
-        with:
-          path: dist/python-runtime-cache/*.tar.gz
-          key: bundled-python-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-python-runtime.sh') }}
-
-      - name: Fetch and validate the bundled Python runtime
-        # PR-B ships its own CPython instead of borrowing /usr/bin/python3.
-        # This step proves the pinned runtime still resolves its own libraries
-        # and negotiates TLS 1.3 before anything is packaged around it.
-        run: bash scripts/fetch-python-runtime.sh
-
-      - name: Setup Rust (needed to embed aicc-account-worker)
+      - name: Setup Rust (needed for the bundled helpers)
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: account-worker
+          workspaces: |
+            account-worker
+            bridge
 
       - name: Static reference check
         run: |
@@ -408,7 +402,7 @@ jobs:
       - name: Build macOS app
         # CI 没有本机固定签名证书；显式接受 ad-hoc（只用于构建校验，不作为安装包）。
         run: |
-          AICC_ALLOW_ADHOC=1 BUNDLE_SERVER=1 bash macos/build-aicc-swiftui.sh
+          AICC_ALLOW_ADHOC=1 bash macos/build-aicc-swiftui.sh
 
       - name: Validate account worker bundle
         run: |
@@ -440,26 +434,19 @@ jobs:
           bash scripts/audit-bundle.sh --out dist/audit
           sed -n '/^## 1/,/^## 3/p' dist/audit/audit.md
 
-      # These two assert the *safety* of the diagnostics, not their output:
-      # that measure-resources cannot quit or launch an App without explicit
-      # consent, and that the import audit reaches no real endpoint. Both run
-      # against fixtures/a mock, so they neither start nor stop anything.
-      - name: Guard tests for the audit tools
-        run: |
-          bash scripts/test-measure-resources.sh
-          bash scripts/test-audit-python-imports.sh
+      - name: Guard tests for resource sampling
+        run: bash scripts/test-measure-resources.sh
 
       # Symbols must belong to *this* build: UUID, sha256 and a real atos lookup.
-      # Five of the eight cases are negative — they must be rejected.
       - name: Verify the symbol archive matches the built app
         run: |
           bash scripts/verify-symbols.sh --app dist/mac/AICC.app \
             --symbols "$(ls -d dist/symbols/* | tail -1)"
           bash scripts/test-verify-symbols.sh
 
-      - name: Smoke test bundled server
+      - name: Smoke test bundled bridge
         run: |
-          bash scripts/smoke-test-bundled-server.sh "dist/mac/AICC.app/Contents/Resources/Server"
+          bash scripts/smoke-test-bundled-server.sh "dist/mac/AICC.app"
 
       - name: Upload macOS app (main / dispatch only)
         if: github.event_name != 'pull_request'
@@ -487,7 +474,7 @@ jobs:
           echo "注意：dSYM 与未裁剪二进制不上传，请在本机保留 dist/symbols 的私有副本。"
 
   # ---------------------------------------------------------------------------
-  # macOS 完整打包：手动运行 full / only-swift / only-python 时验收 DMG。
+  # macOS 完整打包：手动运行 full / only-swift / only-rust 时验收 DMG。
   # ---------------------------------------------------------------------------
   macos-dmg:
     name: macos-dmg
@@ -507,22 +494,15 @@ jobs:
         with:
           python-version: ${{ env.CI_PYTHON_VERSION }}
 
-      - name: Cache the bundled Python download
-        uses: actions/cache@v4
-        with:
-          path: dist/python-runtime-cache/*.tar.gz
-          key: bundled-python-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-python-runtime.sh') }}
-
-      - name: Fetch and validate the bundled Python runtime
-        run: bash scripts/fetch-python-runtime.sh
-
-      - name: Setup Rust (needed to embed aicc-account-worker)
+      - name: Setup Rust (needed for the bundled helpers)
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: account-worker
+          workspaces: |
+            account-worker
+            bridge
 
       # build-dmg.sh 重新编译 App，以便手动验收覆盖实际发版的构建和打包链路。
       - name: Build macOS DMG
@@ -533,7 +513,7 @@ jobs:
           bash scripts/validate-version.sh --dmg
           hdiutil verify "dist/AICC-$(cat VERSION).dmg"
 
-      - name: Verify the shipped DMG contains a signed account worker
+      - name: Verify the shipped DMG contains both signed Rust helpers
         run: |
           MOUNT=/tmp/aicc-dmg
           hdiutil attach "dist/AICC-$(cat VERSION).dmg" -nobrowse -readonly -mountpoint "$MOUNT"
@@ -542,6 +522,7 @@ jobs:
           test -x "$HELPER"
           codesign --verify --deep --strict "$MOUNT/AICC.app"
           "$HELPER" --version | grep -q "protocol"
+          bash scripts/smoke-test-bundled-server.sh "$MOUNT/AICC.app"
 
       - name: Upload macOS DMG
         uses: actions/upload-artifact@v4

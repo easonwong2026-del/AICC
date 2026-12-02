@@ -134,7 +134,7 @@ impl TlsStore {
         (self.clock)()
     }
 
-    /// Default location shared with the Python bridge.  `EINK_CERT_DIR`
+    /// Default location shared with the Rust bridge.  `EINK_CERT_DIR`
     /// overrides it in both processes, which is how the tests point them at a
     /// throwaway directory without touching the real identity.
     pub fn default_directory() -> PathBuf {

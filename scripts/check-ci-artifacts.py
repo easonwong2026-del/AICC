@@ -18,7 +18,8 @@ import glob
 import re
 import sys
 
-FORBIDDEN_PATHS = ("dist/symbols", ".dSYM", ".unstripped")
+FORBIDDEN_PATHS = ("dist/symbols", "dist/bridge-build", ".dSYM", ".unstripped")
+BROAD_DIST = re.compile(r"""(?m)^\s*(?:path:\s*)?[\'"]?(?:\./)?dist/?\**/?\**[\'"]?\s*$""")
 UPLOAD_ACTION = re.compile(r"^( *)(- +)?uses:\s*['\"]?actions/upload-artifact@")
 
 
@@ -54,16 +55,18 @@ def main(argv):
                 continue
             indent, sequence_item = action.groups()
             block = step_block(lines, index, len(indent) + len(sequence_item or ""))
-            for token in FORBIDDEN_PATHS:
-                if token in block:
-                    problems += 1
-                    print(
-                        "%s:%d: 这个 upload-artifact 步骤包含了 %s\n"
-                        "  公开仓库的 artifact 不是私有存储；符号只允许留在构建机，"
-                        "CI 里请用 scripts/verify-symbols.sh 校验并在日志打印 manifest。"
-                        % (path, line_number, token),
-                        file=sys.stderr,
-                    )
+            matched = [token for token in FORBIDDEN_PATHS if token in block]
+            if BROAD_DIST.search(block):
+                matched.append("dist (whole tree)")
+            for token in matched:
+                problems += 1
+                print(
+                    "%s:%d: 这个 upload-artifact 步骤包含了 %s\n"
+                    "  公开仓库的 artifact 不是私有存储；符号只允许留在构建机，"
+                    "CI 里请用 scripts/verify-symbols.sh 校验并在日志打印 manifest。"
+                    % (path, line_number, token),
+                    file=sys.stderr,
+                )
 
     if problems:
         return 1

@@ -2,7 +2,7 @@
 # Measure the resource footprint of AICC as a whole process group.
 #
 # Covers everything the App spawns: the Swift host, the Rust account worker, the
-# bundled Python bridge, and (when the system has one running) the Widget
+# bundled Rust bridge, and (when the system has one running) the Widget
 # extension process. Per process it records RSS, macOS physical footprint, CPU,
 # thread count and open file descriptors; per run it records startup timings and
 # whether anything is left behind after quit.
@@ -67,7 +67,7 @@ SAMPLES=3
 INTERVAL=5
 OUT="$ROOT/dist/audit/resources"
 SWIFT_PID=""
-PYTHON_PID=""
+BRIDGE_PID=""
 SETTLE_TIMEOUT=60
 QUIT_TIMEOUT=20
 ALLOW_LIFECYCLE=0
@@ -92,7 +92,7 @@ Optional:
   --settle-timeout <s>  launch: give up waiting for a quiet system after this
                         many seconds (default: 60)
   --swift-pid <pid>     Pin the Swift host PID instead of discovering it
-  --python-pid <pid>    Pin the Python bridge PID instead of discovering it
+  --bridge-pid <pid>    Pin the Rust bridge PID instead of discovering it
   --out <dir>           Output directory (default: dist/audit/resources)
 
 Lifecycle consent (launch / exit only):
@@ -119,7 +119,7 @@ while [[ $# -gt 0 ]]; do
     --interval)       INTERVAL="$2"; shift 2 ;;
     --settle-timeout) SETTLE_TIMEOUT="$2"; shift 2 ;;
     --swift-pid)      SWIFT_PID="$2"; shift 2 ;;
-    --python-pid)     PYTHON_PID="$2"; shift 2 ;;
+    --bridge-pid)     BRIDGE_PID="$2"; shift 2 ;;
     --out)            OUT="$2"; shift 2 ;;
     --allow-lifecycle-actions)      ALLOW_LIFECYCLE=1; shift ;;
     --allow-real-data)              ALLOW_REAL_DATA=1; shift ;;
@@ -278,7 +278,7 @@ role_of() {
   cmd="$(ps -o command= -p "$1" 2>/dev/null || true)"
   case "$cmd" in
     *aicc-account-worker*) echo "worker" ;;
-    *Resources/Python/bin/python3*) echo "python" ;;
+    *Contents/Helpers/aicc-bridge*) echo "bridge" ;;
     *AICCWidget.appex*) echo "widget" ;;
     *"Contents/MacOS/AICC"*) echo "swift" ;;
     *) echo "other" ;;
@@ -392,7 +392,7 @@ require_lifecycle_consent
 STARTUP_SECONDS="unavailable"
 LAUNCH_T_SWIFT="unavailable"
 LAUNCH_T_WORKER="unavailable"
-LAUNCH_T_PYTHON="unavailable"
+LAUNCH_T_BRIDGE="unavailable"
 
 if [[ "$MODE" == "launch" ]]; then
   refuse_foreign_instances
@@ -427,7 +427,7 @@ if [[ "$MODE" == "launch" ]]; then
         [[ -z "$p" ]] && continue
         case "$(role_of "$p")" in
           worker) [[ "$LAUNCH_T_WORKER" == "unavailable" ]] && LAUNCH_T_WORKER="$(awk -v a="$t0" -v b="$(now_s)" 'BEGIN { printf "%.2f", b - a }')" ;;
-          python) [[ "$LAUNCH_T_PYTHON" == "unavailable" ]] && LAUNCH_T_PYTHON="$(awk -v a="$t0" -v b="$(now_s)" 'BEGIN { printf "%.2f", b - a }')" ;;
+          bridge) [[ "$LAUNCH_T_BRIDGE" == "unavailable" ]] && LAUNCH_T_BRIDGE="$(awk -v a="$t0" -v b="$(now_s)" 'BEGIN { printf "%.2f", b - a }')" ;;
         esac
         fp="$(process_metric "$p" footprint)"
         rss="$(process_metric "$p" rss)"
@@ -454,7 +454,7 @@ if [[ "$MODE" == "launch" ]]; then
   if [[ "$STARTUP_SECONDS" == "unavailable" ]]; then
     echo "WARNING: ${SETTLE_TIMEOUT}s 内 CPU 没有降到 2% 以下，启动耗时记为 unavailable" >&2
   fi
-  echo "    首个 Swift 进程 ${LAUNCH_T_SWIFT}s · worker ${LAUNCH_T_WORKER}s · python ${LAUNCH_T_PYTHON}s"
+  echo "    首个 Swift 进程 ${LAUNCH_T_SWIFT}s · worker ${LAUNCH_T_WORKER}s · bridge ${LAUNCH_T_BRIDGE}s"
   echo "    CPU 稳定（<2%）${STARTUP_SECONDS}s"
 fi
 
@@ -532,8 +532,8 @@ if [[ "$MODE" != "exit" ]]; then
   for i in $(seq 1 "$SAMPLES"); do
     echo "--- Sample $i/$SAMPLES ---"
     pids_now="$(group_pids "$root")"
-    if [[ -n "$PYTHON_PID" ]] && ! grep -qx "$PYTHON_PID" <<< "$pids_now"; then
-      pids_now="$pids_now"$'\n'"$PYTHON_PID"
+    if [[ -n "$BRIDGE_PID" ]] && ! grep -qx "$BRIDGE_PID" <<< "$pids_now"; then
+      pids_now="$pids_now"$'\n'"$BRIDGE_PID"
     fi
     # The widget extension is started by the system when a widget is on screen,
     # not by AICC, so it has to be found independently of the child tree.
@@ -590,7 +590,7 @@ if [[ "$MODE" != "exit" ]]; then
     awk -v v="${1:-0}" 'BEGIN { if (v ~ /^[0-9]+$/) printf "%.1f", v / 1024; else printf "%s", v }'
   }
 
-  for role in swift worker python widget other; do
+  for role in swift worker bridge widget other; do
     case " $SEEN_ROLES " in
       *" $role "*) ;;
       *) continue ;;
@@ -645,7 +645,7 @@ FP_MB="$(awk -v v="$GROUP_FP" 'BEGIN { printf "%.1f", v / 1048576 }')"
     echo "| --- | ---: |"
     echo "| Swift 主进程出现 | $LAUNCH_T_SWIFT |"
     echo "| Rust worker 出现 | $LAUNCH_T_WORKER |"
-    echo "| Python 桥接出现 | $LAUNCH_T_PYTHON |"
+    echo "| Rust 桥接出现 | $LAUNCH_T_BRIDGE |"
     echo "| CPU 连续 3 次降到 2% 以下 | $STARTUP_SECONDS |"
     echo "| 启动期间峰值 footprint（单进程最大） | $PEAK_LAUNCH_FP 字节 |"
     echo "| 启动期间峰值 RSS（单进程最大） | $PEAK_LAUNCH_RSS KB |"
@@ -708,8 +708,8 @@ FP_MB="$(awk -v v="$GROUP_FP" 'BEGIN { printf "%.1f", v / 1048576 }')"
   printf '  "warmup_seconds": %s,\n' "$WARMUP"
   printf '  "startup_seconds": "%s",\n' "$STARTUP_SECONDS"
   printf '  "startup_peak": {"footprint_bytes": %s, "rss_kb": %s},\n' "${PEAK_LAUNCH_FP:-0}" "${PEAK_LAUNCH_RSS:-0}"
-  printf '  "launch_milestones": {"swift": "%s", "worker": "%s", "python": "%s"},\n' \
-    "$LAUNCH_T_SWIFT" "$LAUNCH_T_WORKER" "$LAUNCH_T_PYTHON"
+  printf '  "launch_milestones": {"swift": "%s", "worker": "%s", "bridge": "%s"},\n' \
+    "$LAUNCH_T_SWIFT" "$LAUNCH_T_WORKER" "$LAUNCH_T_BRIDGE"
   printf '  "context": {"magpie_running": "%s", "bridge_enabled": "%s", "bridge_lan": "%s", "travel_auto": "%s", "widget_present": "unavailable", "idle_wakeups": "unavailable"},\n' \
     "$(magpie_running)" "$(default_read bridgeEnabled)" "$(default_read bridgeLANEnabled)" "$(default_read 'aicc.travelAutoEnabled')"
   printf '  "group": {"roles": "%s", "rss_kb_upper_bound": %s, "footprint_bytes_upper_bound": %s, "pcpu_sum": %s, "threads_sum": %s, "fds_sum": %s},\n' \

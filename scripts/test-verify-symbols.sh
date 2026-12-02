@@ -14,7 +14,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/dist/mac/AICC.app"
 SYMBOLS="$ROOT/dist/symbols"
-DMG="$ROOT/dist/AICC-2.13.0.dmg"
+VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+DMG="$ROOT/dist/AICC-$VERSION.dmg"
 VERIFY="$ROOT/scripts/verify-symbols.sh"
 
 if [[ ! -d "$APP" ]] || [[ ! -d "$SYMBOLS" ]]; then
@@ -116,6 +117,22 @@ else
   bad "atos 无法把地址解析到 .swift 行号"; cat "$WORK/out.log" >&2
 fi
 
+# Omitting the bridge cannot turn the manifest into a passing subset.
+NO_BRIDGE="$WORK/no-bridge"
+cp -R "$ARCHIVE" "$NO_BRIDGE"
+sed '/^binary aicc-bridge /d' "$ARCHIVE/manifest.txt" > "$NO_BRIDGE/manifest.txt"
+expect_fail "manifest 缺少桥接记录：拒绝" "缺少 aicc-bridge" \
+  bash "$VERIFY" --app "$APP" --symbols "$NO_BRIDGE"
+
+# Resolve the Rust entry point to a real line using the packaged dSYM.
+BRIDGE_ADDRESS="$(nm -n "$ARCHIVE/aicc-bridge.unstripped" | awk '/aicc_bridge4main17/ && !found++ { print $1 }')"
+BRIDGE_DWARF="$(find "$ARCHIVE/aicc-bridge.dSYM/Contents/Resources/DWARF" -type f)"
+if [[ -n "$BRIDGE_ADDRESS" ]] && atos -o "$BRIDGE_DWARF" -arch arm64 -l 0x100000000 "0x$BRIDGE_ADDRESS" | grep -E '\.rs:[0-9]+'; then
+  ok "atos 能把桥接地址解析到 Rust 源码行"
+else
+  bad "atos 无法把桥接地址解析到 Rust 源码行"
+fi
+
 # --- 7. DMG hash mismatch ---------------------------------------------------
 if [[ -f "$DMG" ]]; then
   expect_ok "真实 DMG + manifest：通过" \
@@ -123,7 +140,7 @@ if [[ -f "$DMG" ]]; then
   expect_fail "换一个 DMG 来对：拒绝" "DMG sha256" \
     bash "$VERIFY" --app "$APP" --symbols "$ARCHIVE" --dmg "$APP/Contents/MacOS/AICC"
 else
-  echo "SKIP: 没有 dist/AICC-2.13.0.dmg，跳过 DMG 用例"
+  echo "SKIP: 没有 ${DMG}，跳过 DMG 用例"
 fi
 
 echo
@@ -131,4 +148,4 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo "FAILED: $FAIL 项失败，$PASS 项通过" >&2
   exit 1
 fi
-echo "PASS: $PASS 项全部通过（含 5 个必须拒绝的负向用例）"
+echo "PASS: $PASS 项全部通过（含归档与桥接负向用例）"

@@ -236,7 +236,7 @@ enum SettingsBridgePhase: Equatable {
         case .lanIntentWithoutListener:
             return "局域网已打开，但 HTTPS 监听没有起来，通常是证书还没准备好。墨水屏此时连不上，也不会退回明文 HTTP。"
         case .failed:
-            return "内置运行时缺失或无法启动，桥接与局域网都不可用。"
+            return "内置桥接程序缺失或无法启动，桥接与局域网都不可用。"
         default:
             return nil
         }
