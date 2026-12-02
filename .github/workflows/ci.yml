@@ -32,6 +32,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CI_PYTHON_VERSION: "3.14"
+
 # 同一个 PR 新提交取消旧运行；不同 PR / main / 手动运行互不影响。
 # 组名用假三元：PR 走 pr-<编号>，其它事件走 run-<run_id>（天然唯一 → 永不同组），
 # 于是 `cancel-in-progress: true` 的作用范围恰好只有"同一个 PR 的上一次运行"。
@@ -205,7 +208,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ env.CI_PYTHON_VERSION }}
 
       - name: Check Python syntax
         run: |
@@ -227,7 +230,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ env.CI_PYTHON_VERSION }}
 
       - name: Install linter
         run: pip install flake8
@@ -347,7 +350,13 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ env.CI_PYTHON_VERSION }}
+
+      - name: Cache the bundled Python download
+        uses: actions/cache@v4
+        with:
+          path: dist/python-runtime-cache/*.tar.gz
+          key: bundled-python-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-python-runtime.sh') }}
 
       - name: Fetch and validate the bundled Python runtime
         # PR-B ships its own CPython instead of borrowing /usr/bin/python3.
@@ -477,7 +486,7 @@ jobs:
           echo "注意：dSYM 与未裁剪二进制不上传，请在本机保留 dist/symbols 的私有副本。"
 
   # ---------------------------------------------------------------------------
-  # macOS 完整打包：只在 main、手动运行、发版流程里跑（PR 一律跳过）
+  # macOS 完整打包：手动运行 full / only-swift / only-python 时验收 DMG。
   # ---------------------------------------------------------------------------
   macos-dmg:
     name: macos-dmg
@@ -486,7 +495,7 @@ jobs:
       always()
       && needs.changes.outputs.macos != 'false'
       && needs.macos-build.result == 'success'
-      && github.event_name != 'pull_request'
+      && github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -495,7 +504,13 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ env.CI_PYTHON_VERSION }}
+
+      - name: Cache the bundled Python download
+        uses: actions/cache@v4
+        with:
+          path: dist/python-runtime-cache/*.tar.gz
+          key: bundled-python-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-python-runtime.sh') }}
 
       - name: Fetch and validate the bundled Python runtime
         run: bash scripts/fetch-python-runtime.sh
@@ -508,9 +523,7 @@ jobs:
         with:
           workspaces: account-worker
 
-      # build-dmg.sh 内部会重新调用 build-aicc-swiftui.sh（BUNDLE_SERVER=1）。
-      # 这里刻意不改成"复用 macos-build 的产物"：发版链路上的打包脚本保持原样，
-      # 代价是 main 上多编译一次，换来的是打包输入的独立性。
+      # build-dmg.sh 重新编译 App，以便手动验收覆盖实际发版的构建和打包链路。
       - name: Build macOS DMG
         run: AICC_ALLOW_ADHOC=1 bash macos/build-dmg.sh
 

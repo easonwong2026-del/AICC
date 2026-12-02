@@ -13,12 +13,12 @@ changes (ubuntu, ~10s)  ← 唯一的分类器
   ├── rust           fmt + check --all-targets + cargo test 全量 + worker smoke
   ├── swift-test     Widget/看板/控制台 离屏渲染 + swift test
   ├── macos-build    编译 App + 产物完整性校验（快速通道）
-  ├── macos-dmg      DMG 打包 + hdiutil verify + 挂载校验（仅 main / 手动 / 发版）
+  ├── macos-dmg      DMG 打包 + hdiutil verify + 挂载校验（仅手动）
   ├── android        gradle test + assembleRelease
   └── android-visual 模拟器渲染验收图
 ```
 
-## 2. 路径 → job 映射
+## 2. PR 路径 → job 映射
 
 | 改动路径 | 触发 |
 | --- | --- |
@@ -33,6 +33,8 @@ changes (ubuntu, ~10s)  ← 唯一的分类器
 `swift` 上，而不是"它们是谁的周边"：这两个脚本只被 macOS 侧调用（前者由
 `fetch-python-runtime.sh` / `build-aicc-swiftui.sh` 调，后者只在打包产物上跑），
 如果让它们落到一个不跑 macOS 构建的分类里，就等于"改了闸门却从不通电"。
+
+日常 `main` push 走全量分类，完整 DMG 验收由手动事件单独开启。
 
 规则的可执行版本：`scripts/ci-filter-selftest.py`。它**直接解析 ci.yml 里的 filters 块**，
 不另存一份规则，因此不会出现"自测和生产的规则各自漂移"。除分类回归外还做一项
@@ -66,15 +68,16 @@ job 被 `if` 跳过时结论是 **skipped**，分支保护按通过处理，不�
 搬到 `macos-dmg`，条件：
 
 ```
-github.event_name != 'pull_request' && needs.macos-build.result == 'success'
+github.event_name == 'workflow_dispatch' && needs.macos-build.result == 'success'
 ```
 
-即"只在 main / 手动运行 / 发版出现"，且**前置构建失败时不再重复编译一遍**去打包一个
-注定坏的产物。
+PR 和日常 `main` push 只走构建校验链路。改动 DMG 包装逻辑后，用 `workflow_dispatch` 的
+`only-swift` 或 `full` 验收。发版在本机构建正式 DMG，见 [发布流程](RELEASING.md)。
 
-`macos-dmg` 内部仍调用 `macos/build-dmg.sh`，而该脚本会重新编译一次 App。
-这是刻意保留的：发版链路上的打包脚本一行不改，代价是 main 上多编译一次
-（main 不受延迟影响），换来打包输入与发布链路完全一致。
+`macos-dmg` 调用会重新编译 App 的 `macos/build-dmg.sh`，以验证完整发布链路。
+`macos-build` 和 `macos-dmg` 共用下载归档缓存，按 runner 系统、架构和 fetch 脚本哈希区分。
+每次仍运行 fetch 脚本，校验归档 SHA-256、重新解包并执行运行时 TLS 验证。
+Python 测试、lint 和两个 macOS 构建 job 共用 CPython 3.14，与嵌入运行时的次版本一致。
 
 ## 4. 并发
 
@@ -102,8 +105,9 @@ concurrency:
 
 | 取值 | 行为 |
 | --- | --- |
-| `full`（默认） | 除 `macos-dmg` 的 PR 限制外，跑全部 job —— 等价于改造前的全套 CI |
-| `only-python` / `only-rust` / `only-swift` / `only-android` | 只跑该领域（+ 其依赖的 macOS 构建），其余 skip，用于验证门控 |
+| `full`（默认） | 跑全部 job，含 DMG 验收 |
+| `only-python` / `only-swift` | 跑该领域检查、macOS 构建和 DMG 验收 |
+| `only-rust` / `only-android` | 只跑该领域 |
 
 不传参数直接 dispatch 也按 `full` 处理。
 
@@ -124,8 +128,7 @@ concurrency:
 
 ## 7. 已知取舍
 
-1. **`macos-dmg` 会重复编译一次**。为了不动发版链路（`build-dmg.sh` 一行未改），
-   main 上 `macos-build` 与 `macos-dmg` 各编译一次。main 不在延迟关键路径上，接受。
+1. **手动验收 DMG 会重新编译 App**。涉及 DMG 包装的变更需要手动运行上文的验收流程。
 2. **`changes` 用一个第三方 action**（`dorny/paths-filter@v3`）。自己用 `git diff`
    写一遍要处理 fork、rename、首个 push、force push 等边界，收益不抵风险；该 action
    是事实标准，固定主版本号，与仓库已有的 `Swatinem/rust-cache`、`gradle/actions` 同类。
@@ -135,8 +138,8 @@ concurrency:
    `macos-build` 内，任何 `scripts/*.sh` 的语法仍会在 Swift/python 改动时被检查到。
    `scripts/audit-bundle.sh` 是例外：它被 `macos-build` 的 `Audit app size` 步骤直接执行，
    所以它和另外两个体积/资源诊断脚本都挂在了 `swift` 触发路径上。
-4. **视觉验收图 artifact 只在 macOS 变更时才产出**。需要看某一版的图，改一下
-   `macos/**` 或用 `run_mode: full` 手动跑。
+4. **视觉验收图**跟随相应的 macOS 或 Android job 产出，也可用 `run_mode: full` 手动生成。
+   新的验收截图使用对应 CI run 的 Artifact 留存。未压缩的大 PNG 不提交到 Git。
 
 ## 8. 实测
 
