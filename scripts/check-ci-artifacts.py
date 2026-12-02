@@ -15,10 +15,22 @@ Exit:  0 clean, 1 violation.
 """
 
 import glob
+import re
 import sys
 
 FORBIDDEN_PATHS = ("dist/symbols", ".dSYM", ".unstripped")
-WINDOW = 8  # how many lines after an upload-artifact step to inspect
+UPLOAD_ACTION = re.compile(r"^( *)(- +)?uses:\s*['\"]?actions/upload-artifact@")
+
+
+def step_block(lines, index, property_indent):
+    """Return the step from its sequence item through the next YAML dedent."""
+    start = index
+    while start > 0 and len(lines[start]) - len(lines[start].lstrip()) >= property_indent:
+        start -= 1
+    end = index + 1
+    while end < len(lines) and len(lines[end]) - len(lines[end].lstrip()) >= property_indent:
+        end += 1
+    return "\n".join(lines[start:end])
 
 
 def main(argv):
@@ -30,11 +42,18 @@ def main(argv):
     problems = 0
     for path in paths:
         with open(path, encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
-        for index, line in enumerate(lines):
-            if "upload-artifact" not in line:
+            numbered = [
+                (line_number, line)
+                for line_number, line in enumerate(handle.read().splitlines(), start=1)
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+        lines = [line for _, line in numbered]
+        for index, (line_number, line) in enumerate(numbered):
+            action = UPLOAD_ACTION.match(line)
+            if not action:
                 continue
-            block = "\n".join(lines[index:index + WINDOW])
+            indent, sequence_item = action.groups()
+            block = step_block(lines, index, len(indent) + len(sequence_item or ""))
             for token in FORBIDDEN_PATHS:
                 if token in block:
                     problems += 1
@@ -42,7 +61,7 @@ def main(argv):
                         "%s:%d: 这个 upload-artifact 步骤包含了 %s\n"
                         "  公开仓库的 artifact 不是私有存储；符号只允许留在构建机，"
                         "CI 里请用 scripts/verify-symbols.sh 校验并在日志打印 manifest。"
-                        % (path, index + 1, token),
+                        % (path, line_number, token),
                         file=sys.stderr,
                     )
 
