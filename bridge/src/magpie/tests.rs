@@ -332,3 +332,45 @@ fn force_refresh_paths_match_the_gateway_contract() {
         "/v1/magpie/quotas/refresh?provider=test%20provider~%2F%2A"
     );
 }
+
+#[test]
+fn redacted_shared_codex_card_stays_out_of_legacy_after_cache_reload() {
+    let row = json!({
+        "provider": "codex",
+        "kind": "subscription",
+        "user": "test-user",
+        "from": "private@example.invalid",
+        "windows": [{"name": "7 days", "remaining": 42}]
+    });
+    let now = reference_time();
+    let snapshot = parse_report(&json!({"object": "list", "data": [row]}), now).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut cache = snapshot.to_string();
+    assert!(!cache.contains("private@example.invalid"));
+    cache.push('\n');
+    storage::atomic_write(&directory.path().join(CACHE), cache.as_bytes()).unwrap();
+    let mut cached = load_cache(directory.path()).unwrap();
+    age_accounts(&mut cached, now);
+    assert_eq!(legacy_view(&cached, now)["codex"]["accounts"], json!([]));
+    let public = public_view(cached, now);
+    let card = &public["accounts"][0];
+    assert_eq!(card["provider"], "codex");
+    assert!(card["from"].is_null());
+    assert!(card.get(REDACTED_ORIGIN).is_none());
+    assert!(!public.to_string().contains("private@example.invalid"));
+}
+
+#[test]
+fn age_accounts_skips_malformed_values() {
+    let now = reference_time();
+    let mut array = json!([{"accounts": []}]);
+    age_accounts(&mut array, now);
+    assert_eq!(array, json!([{"accounts": []}]));
+    let mut snapshot = json!({"accounts": [null, [], "bad", {"read_at": now - 300.0}]});
+    age_accounts(&mut snapshot, now);
+    assert_eq!(
+        snapshot["accounts"],
+        json!([{"read_at": now - 300.0, "stale": true}])
+    );
+    assert_eq!(snapshot["state"], "Cached");
+}

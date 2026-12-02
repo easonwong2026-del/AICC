@@ -40,7 +40,11 @@ fn tcp_port() -> u16 {
 }
 
 fn stream(port: u16) -> io::Result<TcpStream> {
-    let stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream_to((std::net::Ipv4Addr::LOCALHOST, port))
+}
+
+fn stream_to(address: (std::net::Ipv4Addr, u16)) -> io::Result<TcpStream> {
+    let stream = TcpStream::connect(address)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     Ok(stream)
@@ -397,6 +401,32 @@ fn concurrent_binary_startups_share_the_existing_or_repaired_host_id() {
 }
 
 #[test]
+fn loopback_management_stays_available_with_full_header_slots() {
+    let root = TempDir::new().unwrap();
+    let mut bridge = Bridge::start(root.path(), &[]);
+    let pending: Vec<_> = (0..32)
+        .map(|_| {
+            let mut connection = stream(bridge.port).unwrap();
+            connection
+                .write_all(b"GET /api/health/live HTTP/1.1\\r\\n")
+                .unwrap();
+            connection
+        })
+        .collect();
+    let ready = bridge.request("GET", "/api/health/ready", host_headers(), "");
+    assert_eq!(ready.status, 200);
+    bridge.shutdown();
+    drop(pending);
+}
+
+#[test]
+fn missing_home_is_a_normal_startup_error() {
+    let output = Command::new(BIN).env_clear().output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("home directory unavailable"));
+}
+
+#[test]
 fn missing_certificates_keep_lan_and_discovery_closed() {
     let root = TempDir::new().unwrap();
     let lan = tcp_port();
@@ -484,6 +514,15 @@ fn tls_stream(
     versions: &[&'static SupportedProtocolVersion],
     name: &'static str,
 ) -> io::Result<StreamOwned<ClientConnection, TcpStream>> {
+    tls_on_stream(stream(port)?, ca, versions, name)
+}
+
+fn tls_on_stream(
+    socket: TcpStream,
+    ca: Option<&[u8]>,
+    versions: &[&'static SupportedProtocolVersion],
+    name: &'static str,
+) -> io::Result<StreamOwned<ClientConnection, TcpStream>> {
     let mut roots = RootCertStore::empty();
     if let Some(pem) = ca {
         roots
@@ -497,7 +536,7 @@ fn tls_stream(
         .with_no_client_auth();
     let connection =
         ClientConnection::new(Arc::new(config), ServerName::try_from(name).unwrap()).unwrap();
-    let mut stream = StreamOwned::new(connection, stream(port)?);
+    let mut stream = StreamOwned::new(connection, socket);
     stream.conn.complete_io(&mut stream.sock)?;
     Ok(stream)
 }
@@ -623,6 +662,45 @@ fn worker_certificate_lan_tls_udp_and_magpie_interoperate() {
     assert_eq!(
         fs::metadata(server_key).unwrap().permissions().mode() & 0o777,
         0o600
+    );
+
+    let pending_tls: Vec<_> = (0..8).map(|_| stream(lan_port).unwrap()).collect();
+    assert!(
+        tls_stream(lan_port, Some(&ca), &[&rustls::version::TLS13], "127.0.0.1").is_err(),
+        "ninth TLS connection from one source was accepted"
+    );
+    // Select the host's non-loopback IPv4 address without sending any traffic.
+    let route = UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+    route.connect(("192.0.2.1", 9)).unwrap();
+    let std::net::IpAddr::V4(local_ipv4) = route.local_addr().unwrap().ip() else {
+        panic!("expected an IPv4 source");
+    };
+    assert!(!local_ipv4.is_loopback());
+    let other_source = stream_to((local_ipv4, lan_port)).unwrap();
+    assert_eq!(other_source.local_addr().unwrap().ip(), local_ipv4);
+    let other_tls = tls_on_stream(
+        other_source,
+        Some(&ca),
+        &[&rustls::version::TLS13],
+        "127.0.0.1",
+    )
+    .unwrap();
+    assert_eq!(
+        request(other_tls, "GET", "/api/health/live", host_headers(), "")
+            .unwrap()
+            .status,
+        200
+    );
+    assert_eq!(
+        bridge
+            .request("GET", "/api/health/ready", host_headers(), "")
+            .status,
+        200
+    );
+    drop(pending_tls);
+    until(|| tls_stream(lan_port, Some(&ca), &[&rustls::version::TLS13], "127.0.0.1").is_ok());
+    eprintln!(
+        "LAN per-source limit preserves another source's HTTPS access and loopback readiness"
     );
 
     let stalled = stream(lan_port).unwrap();

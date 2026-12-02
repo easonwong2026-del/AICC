@@ -259,8 +259,7 @@ impl State {
         let payload = if schema == 2 {
             magpie::legacy_view(&snapshot, now)
         } else {
-            snapshot["fetched_at"] = json!(now);
-            snapshot
+            magpie::public_view(snapshot, now)
         };
         let mut response = respond(StatusCode::OK, &payload);
         response.headers_mut().insert(

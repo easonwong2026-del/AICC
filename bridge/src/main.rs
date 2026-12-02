@@ -9,10 +9,11 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::env;
 use std::io::{self, BufRead, Read};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,12 +21,15 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpSocket, UdpSocket};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
 const VERSION: &str = include_str!("../../VERSION");
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
+const LAN_CONNECTIONS: usize = 128;
+const LAN_CONNECTIONS_PER_IP: usize = 8;
+const LOOPBACK_CONNECTIONS: usize = 32;
 
 fn enabled(key: &str) -> bool {
     env::var(key).as_deref() == Ok("1")
@@ -150,13 +154,19 @@ async fn serve_http(
 
 async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, state: Arc<State>) {
     let mut connections = JoinSet::new();
-    let limit = if tls.is_some() { 128 } else { 32 };
+    let mut active: VecDeque<(AbortHandle, IpAddr)> = VecDeque::new();
     let mut shutdown = state.shutdown.subscribe();
     loop {
         tokio::select! {
             biased;
             _ = stop_requested(&mut shutdown) => break,
-            _ = connections.join_next(), if !connections.is_empty() => {}
+            Some(completed) = connections.join_next_with_id(), if !connections.is_empty() => {
+                let id = match completed {
+                    Ok((id, ())) => id,
+                    Err(error) => error.id(),
+                };
+                active.retain(|(task, _)| task.id() != id);
+            }
             accepted = listener.accept() => {
                 let (stream, peer) = match accepted {
                     Ok(connection) => connection,
@@ -165,11 +175,22 @@ async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, state: Arc<Stat
                         continue;
                     }
                 };
-                if connections.len() >= limit { continue; }
+                let source = peer.ip();
+                if tls.is_some() {
+                    let from_source = active.iter().filter(|(_, ip)| *ip == source).count();
+                    if active.len() >= LAN_CONNECTIONS || from_source >= LAN_CONNECTIONS_PER_IP {
+                        continue;
+                    }
+                } else if active.len() >= LOOPBACK_CONNECTIONS {
+                    // Local management calls must get a slot even when older clients stall.
+                    if let Some((oldest, _)) = active.pop_front() {
+                        oldest.abort();
+                    }
+                }
                 let tls = tls.clone();
                 let state = Arc::clone(&state);
                 let mut shutdown = shutdown.clone();
-                connections.spawn(async move {
+                let task = connections.spawn(async move {
                     match tls {
                         Some(acceptor) => {
                             let handshake = timeout(CONNECTION_TIMEOUT, acceptor.accept(stream));
@@ -185,6 +206,7 @@ async fn accept(listener: TcpListener, tls: Option<TlsAcceptor>, state: Arc<Stat
                         None => serve_http(stream, peer, state, false, shutdown).await,
                     }
                 });
+                active.push_back((task, source));
             }
         }
     }
@@ -242,7 +264,7 @@ async fn run() -> io::Result<()> {
                 .ok_or_else(|| io::Error::other("invalid AICC_PARENT_PID"))
         })
         .transpose()?;
-    let support = storage::application_support();
+    let support = storage::application_support()?;
     let data = storage::data_root(
         env::var_os("EINK_DATA_DIR")
             .filter(|value| !value.is_empty())

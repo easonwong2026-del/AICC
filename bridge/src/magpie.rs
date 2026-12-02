@@ -17,6 +17,8 @@ pub const SCHEMA: u8 = 3;
 pub const REFRESH_SECONDS: u64 = 300;
 const REPORT_LIMIT: usize = 1024 * 1024;
 const CACHE: &str = "magpie_last_success.json";
+// Private cache metadata for a shared card whose public "from" was redacted.
+const REDACTED_ORIGIN: &str = "_redacted_origin";
 
 pub fn now() -> f64 {
     epoch(Utc::now())
@@ -264,7 +266,8 @@ fn normalize(row: &Value, now: f64) -> Option<Value> {
         .as_str()
         .filter(|value| matches!(*value, "auto" | "off"));
 
-    Some(json!({
+    let visible_origin = (!origin.is_empty() && display(origin)).then(|| clip(origin, 32));
+    let mut card = json!({
         "id": &id[..19], "provider": provider, "provider_name": provider_name(provider),
         "account_label": display_label(row, display), "kind": kind,
         "plan": display_field(&row["plan"], 32, &display), "items": items,
@@ -272,9 +275,13 @@ fn normalize(row: &Value, now: f64) -> Option<Value> {
         "until": timestamp(&row["until"]), "renew": renew,
         "resets_count": row["resets"]["count"].as_u64(), "resets_until": timestamp(&row["resets"]["until"]),
         "last_served_at": timestamp(&row["lastServedAt"]), "last": row["last"] == true,
-        "from": (!origin.is_empty() && display(origin)).then(|| clip(origin, 32)),
+        "from": visible_origin,
         "failed": failed, "deferred": deferred, "stale": stale, "read_at": read_at
-    }))
+    });
+    if !origin.is_empty() && visible_origin.is_none() {
+        card[REDACTED_ORIGIN] = json!(true);
+    }
+    Some(card)
 }
 
 pub fn parse_report(document: &Value, now: f64) -> Option<Value> {
@@ -348,28 +355,46 @@ pub fn load_cache(root: &Path) -> Option<Value> {
 }
 
 pub fn age_accounts(snapshot: &mut Value, now: f64) {
-    let Some(accounts) = snapshot["accounts"].as_array_mut() else {
+    let Some(snapshot) = snapshot.as_object_mut() else {
         return;
     };
-    for account in accounts.iter_mut() {
-        if account["read_at"]
-            .as_f64()
-            .is_none_or(|read| now - read >= REFRESH_SECONDS as f64 || read > now + 60.0)
-        {
-            account["stale"] = json!(true);
+    let Some(accounts) = snapshot.get_mut("accounts").and_then(Value::as_array_mut) else {
+        return;
+    };
+    accounts.retain(Value::is_object);
+    for account in accounts.iter_mut().filter_map(Value::as_object_mut) {
+        let read_at = account.get("read_at").and_then(Value::as_f64);
+        if read_at.is_none_or(|read| now - read >= REFRESH_SECONDS as f64 || read > now + 60.0) {
+            account.insert("stale".into(), json!(true));
         }
     }
     let empty = accounts.is_empty();
     let all_stale = accounts.iter().all(|account| account["stale"] == true);
-    let stale = all_stale || truthy(&snapshot["stale"]);
-    snapshot["stale"] = json!(stale);
-    snapshot["state"] = json!(state(empty, stale));
+    let stale = all_stale || snapshot.get("stale").is_some_and(truthy);
+    snapshot.insert("stale".into(), json!(stale));
+    snapshot.insert("state".into(), json!(state(empty, stale)));
+}
+
+pub fn public_view(mut snapshot: Value, now: f64) -> Value {
+    if let Some(snapshot) = snapshot.as_object_mut() {
+        if let Some(accounts) = snapshot.get_mut("accounts").and_then(Value::as_array_mut) {
+            for account in accounts.iter_mut().filter_map(Value::as_object_mut) {
+                account.remove(REDACTED_ORIGIN);
+            }
+        }
+        snapshot.insert("fetched_at".into(), json!(now));
+    }
+    snapshot
 }
 
 pub fn legacy_view(snapshot: &Value, now: f64) -> Value {
     let mut accounts = Vec::new();
     for card in list(&snapshot["accounts"]) {
-        if card["provider"] != "codex" || card["kind"] != "subscription" || truthy(&card["from"]) {
+        if card["provider"] != "codex"
+            || card["kind"] != "subscription"
+            || truthy(&card["from"])
+            || card[REDACTED_ORIGIN] == true
+        {
             continue;
         }
         let (Some(id), Some(label)) = (

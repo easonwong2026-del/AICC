@@ -3,9 +3,11 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-pub fn application_support() -> PathBuf {
-    let home = std::env::home_dir().expect("home directory unavailable");
-    home.join("Library/Application Support/AICC-Dashboard")
+pub fn application_support() -> io::Result<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| io::Error::other("home directory unavailable"))?;
+    Ok(PathBuf::from(home).join("Library/Application Support/AICC-Dashboard"))
 }
 
 // Resolve existing symlinks even if the final directory has yet to be created.
