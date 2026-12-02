@@ -109,6 +109,22 @@ case "$1" in
 esac
 FAKE
 chmod +x "$TMP/bin/dwarfdump"
+
+# macOS 15 can emit extraction diagnostics on stdout for a missing key.
+cat > "$TMP/bin/plutil" <<'FAKE'
+#!/bin/bash
+if [[ "$1" == "-extract" && "$2" == "LSMinimumSystemVersion" ]]; then
+  if value="$(/usr/bin/plutil "$@" 2>/dev/null)"; then
+    printf '%s\n' "$value"
+  else
+    printf '%s: Could not extract value at LSMinimumSystemVersion\n' "${!#}"
+    exit 1
+  fi
+else
+  exec /usr/bin/plutil "$@"
+fi
+FAKE
+chmod +x "$TMP/bin/plutil"
 export PATH="$TMP/bin:$PATH"
 
 # ---------------------------------------------------------------- repo maker
@@ -147,7 +163,7 @@ PLIST
       "11111111-1111-1111-1111-111111111111" "$(shasum -a 256 "$widget/AICCWidget" | awk '{ print $1 }')"
     printf 'dmg_sha256 %s\n' "$(shasum -a 256 "$dir/dist/AICC-9.9.9.dmg" | awk '{ print $1 }')"
   } > "$symbols/manifest.txt"
-  printf '{"version":"0.0.0","build":"0","minimumSystemVersion":"14.0"}\n' > "$dir/updates/aicc-update.json"
+  printf '{"version":"0.0.0","build":"0","minimumSystemVersion":"13.6"}\n' > "$dir/updates/aicc-update.json"
   git -C "$dir" init -q -b main
   git -C "$dir" config user.email t@example.com
   git -C "$dir" config user.name tester
@@ -287,6 +303,7 @@ OUT="$(FAKE_LOG="$TMP/happy.log" AICC_RELEASE_TOKEN=dummy "$DIR/scripts/release-
 check "exit 0" "[[ $CODE -eq 0 ]]"
 check "uploads both assets" "[[ \$(grep -c 'assets?name=' \"$TMP/happy.log\") -eq 2 ]]"
 check "manifest updated" "python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d[\"version\"]==\"9.9.9\" and d[\"build\"]==\"99\" else 1)' '$DIR/updates/aicc-update.json'"
+check "preserves current minimum when both plists omit the key" "python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))[\"minimumSystemVersion\"] == \"13.6\"' '$DIR/updates/aicc-update.json'"
 check "manifest checksum matches the published checksum file" "python3 -c 'import json,pathlib,sys; root=pathlib.Path(sys.argv[1]); assert json.loads((root / \"updates/aicc-update.json\").read_text())[\"sha256\"] == (root / \"dist/AICC-9.9.9.dmg.sha256\").read_text().strip()' '$DIR'"
 check "manifest summary folds the opening paragraph into one line" "python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))[\"releaseSummary\"] == \"控制台修复与优化。 Includes a second line.\"' '$DIR/updates/aicc-update.json'"
 check "published manifest passes schema validation" "bash '$DIR/scripts/validate-update-manifest.sh' >/dev/null"
@@ -397,6 +414,31 @@ check_notes crlf $'# Notes\r\n\r\nLine one.\r\nLine two.\r\n\r\n## Details\r\nMo
 echo "case 18: inline Markdown in the first paragraph suppresses the summary"
 check_notes bold $'# Notes\n\nFixes **important** regressions.\n' ""
 check_notes link $'# Notes\n\nSee [the notes](https://example.com/too-long).\n' ""
+
+# ---------------------------------------------------------------- case 19
+check_minimum_version() {
+  local dir="$1" name="$2" expected="$3" output status
+  git -C "$dir" commit -qam "set minimum system version fixture"
+  tag_head "$dir"
+  fresh_state "$name"
+  output="$(AICC_RELEASE_TOKEN=dummy "$dir/scripts/release-publish.sh" 2>&1)"; status=$?
+  if [[ $status -eq 0 ]]; then ok "publish succeeds"; else bad "$output"; fi
+  check "manifest minimum is $expected" "python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))[\"minimumSystemVersion\"] == sys.argv[2]' '$dir/updates/aicc-update.json' '$expected'"
+  check "published manifest passes schema validation" "bash '$dir/scripts/validate-update-manifest.sh' >/dev/null"
+}
+
+echo "case 19: minimum system version uses bundle, source or default"
+DIR="$(make_repo bundlemin)"
+plutil -insert LSMinimumSystemVersion -string 15.1 "$DIR/dist/mac/AICC.app/Contents/Info.plist"
+check_minimum_version "$DIR" bundlemin 15.1
+
+DIR="$(make_repo sourcemin)"
+plutil -insert LSMinimumSystemVersion -string 14.2 "$DIR/macos/MenuBarApp/Info.plist"
+check_minimum_version "$DIR" sourcemin 14.2
+
+DIR="$(make_repo defaultmin)"
+printf '{"version":"0.0.0","build":"0"}\n' > "$DIR/updates/aicc-update.json"
+check_minimum_version "$DIR" defaultmin 14.0
 
 # ---------------------------------------------------------------- summary
 echo

@@ -349,10 +349,9 @@ print(published)
 PY
 )" || { rm -f "$REL_BODY"; die "release has no published_at — refusing to write a manifest without it"; }
   rm -f "$REL_BODY"
-  MIN_SYS="$(plutil -extract LSMinimumSystemVersion raw -o - "$APP_PLIST" 2>/dev/null || plutil -extract LSMinimumSystemVersion raw -o - "macos/MenuBarApp/Info.plist" 2>/dev/null || true)"
-  python3 - "$VERSION" "$BUILD" "$PUBLISHED" "$OWNER" "$REPO" "$MIN_SYS" "$SHA" "$EXPECTED_SHA" "$NOTES" <<'PY'
-import json, pathlib, re, sys
-version, build, published, owner, repo, min_sys, checksum, expected_sha, notes = sys.argv[1:]
+  python3 - "$VERSION" "$BUILD" "$PUBLISHED" "$OWNER" "$REPO" "$APP_PLIST" "$SHA" "$EXPECTED_SHA" "$NOTES" <<'PY'
+import json, pathlib, plistlib, re, sys
+version, build, published, owner, repo, app_plist, checksum, expected_sha, notes = sys.argv[1:]
 sha256 = pathlib.Path(checksum).read_text(encoding="utf-8").strip()
 if sha256 != expected_sha:
     sys.exit("DMG checksum file changed during publication")
@@ -365,10 +364,22 @@ paragraph = re.split(r"\n[ \t]*\n", intro, maxsplit=1)[0]
 summary = " ".join(paragraph.split())
 path = pathlib.Path("updates/aicc-update.json")
 current = json.loads(path.read_text(encoding="utf-8"))
+min_sys = current.get("minimumSystemVersion", "14.0")
+for plist_path in (app_plist, "macos/MenuBarApp/Info.plist"):
+    try:
+        with open(plist_path, "rb") as plist_file:
+            value = plistlib.load(plist_file).get("LSMinimumSystemVersion")
+    except FileNotFoundError:
+        continue
+    candidate = value.strip() if isinstance(value, str) else ""
+    if re.fullmatch(r"\d+(?:\.\d+){0,2}", candidate):
+        min_sys = candidate
+        break
+
 updated = {
     "version": version,
     "build": build,
-    "minimumSystemVersion": min_sys.strip() or current.get("minimumSystemVersion", "14.0"),
+    "minimumSystemVersion": min_sys,
     "downloadURL": f"https://github.com/{owner}/{repo}/releases/download/v{version}/AICC-{version}.dmg",
     "releaseNotesURL": f"https://github.com/{owner}/{repo}/releases/tag/v{version}",
     "publishedAt": published,
