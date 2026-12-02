@@ -117,6 +117,8 @@ final class SettingsModel: ObservableObject {
 
     var updateState: UpdateCheckState { updater.state }
 
+    var updateDownloadState: UpdateDownloadState { updater.downloadState }
+
     var updateLastCheckedText: String? {
         guard let date = updater.lastCheckedAt else { return nil }
         let elapsed = max(0, Int(Date().timeIntervalSince(date)))
@@ -133,7 +135,19 @@ final class SettingsModel: ObservableObject {
     }
 
     func openUpdateDownload(_ info: UpdateInfo) {
-        NSWorkspace.shared.open(updater.preferredDownloadURL(for: info))
+        if info.downloadURL != nil, info.sha256 != nil {
+            Task { await updater.downloadUpdate(info) }
+        } else {
+            NSWorkspace.shared.open(updater.preferredDownloadURL(for: info))
+        }
+    }
+
+    func cancelUpdateDownload() {
+        updater.cancelUpdateDownload()
+    }
+
+    func revealUpdateDownload() {
+        updater.revealVerifiedDownload()
     }
 
     func openUpdateReleaseNotes(_ info: UpdateInfo) {
