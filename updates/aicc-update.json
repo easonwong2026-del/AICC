@@ -1,10 +1,10 @@
 {
-  "version": "2.15.1",
-  "build": "30",
+  "version": "2.16.0",
+  "build": "31",
   "minimumSystemVersion": "14.0",
-  "downloadURL": "https://github.com/easonwong2026-del/AICC/releases/download/v2.15.1/AICC-2.15.1.dmg",
-  "releaseNotesURL": "https://github.com/easonwong2026-del/AICC/releases/tag/v2.15.1",
-  "publishedAt": "2026-11-27T00:57:23Z",
-  "sha256": "ffddc02cdba58a87b798b17400600281d77f341152a9c0af9621e613d90bd3b4",
-  "releaseSummary": "控制台交互修复与 Magpie 借用授权 401 兜底优化版本（合并 PR #132）。存储结构、RPC 协议与授权优先级均未改动。"
+  "downloadURL": "https://github.com/easonwong2026-del/AICC/releases/download/v2.16.0/AICC-2.16.0.dmg",
+  "releaseNotesURL": "https://github.com/easonwong2026-del/AICC/releases/tag/v2.16.0",
+  "publishedAt": "2026-12-02T12:18:58Z",
+  "sha256": "53866b2da4b107049038e6fe09ee364af1f6d025d2589768baea1aa8a8c6fc18",
+  "releaseSummary": "蓝色「棱镜」图标与更新包应用内下载校验（#136、#137）。存储结构、RPC 协议与授权优先级均未改动。"
 }
