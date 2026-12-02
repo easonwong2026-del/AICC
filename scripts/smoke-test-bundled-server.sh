@@ -2,6 +2,7 @@
 set -euo pipefail
 TARGET="${1:-dist/mac/AICC.app}"
 if [[ -d "$TARGET" ]]; then
+    test -s "$TARGET/Contents/Resources/THIRD_PARTY_NOTICES.md"
     test ! -e "$TARGET/Contents/Resources/Python"
     test ! -e "$TARGET/Contents/Resources/Server"
     test ! -e "$TARGET/Contents/Resources/ServerRoot.txt"

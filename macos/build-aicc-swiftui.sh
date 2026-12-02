@@ -101,6 +101,8 @@ if [ -d "$ROOT/macos/MenuBarApp/Resources" ]; then
   cp -R "$ROOT/macos/MenuBarApp/Resources/." "$RESOURCES_DIR/"
 fi
 
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$RESOURCES_DIR/THIRD_PARTY_NOTICES.md"
+
 # Generate app icon
 python3 -B "$ROOT/macos/make-app-icon.py" "$RESOURCES_DIR/AppIcon.icns"
 

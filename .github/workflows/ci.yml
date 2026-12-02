@@ -89,6 +89,7 @@ jobs:
               - 'scripts/smoke-test-account-worker.sh'
             swift:
               - 'macos/**'
+              - 'THIRD_PARTY_NOTICES.md'
               - 'tests/fixtures/magpie*.json'
               - 'VERSION'
               - 'updates/**'
